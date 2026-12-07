@@ -24,3 +24,24 @@ def three_bus_20kv_qlim(load_factor: float = 1.0) -> Network:
     net.buses[2].p_load_mw *= load_factor
     net.buses[2].q_load_mvar *= load_factor
     return net
+
+
+# ---- JSON cases (shared with the web tool in docs/cases) ----
+import json as _json
+import os as _os
+
+_CASE_DIR = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "docs", "cases")
+
+
+def available_cases():
+    """Names of the JSON cases shipped in docs/cases."""
+    if not _os.path.isdir(_CASE_DIR):
+        return []
+    return sorted(f[:-5] for f in _os.listdir(_CASE_DIR) if f.endswith(".json") and f != "index.json")
+
+
+def load_case(name_or_path: str) -> Network:
+    """Load a bundled case ('ieee14', 'ieee30', 'three_bus') or any JSON file in the same format."""
+    path = name_or_path if name_or_path.endswith(".json") else _os.path.join(_CASE_DIR, name_or_path + ".json")
+    with open(path) as fh:
+        return Network.from_dict(_json.load(fh))
