@@ -16,6 +16,7 @@ An AC power flow tool written from scratch: a Python / NumPy package and an inte
 | **Network editor** | A toolbar of components (bus, line, transformer, generator, load, shunt): click the canvas or a bus, or drag a component from the toolbar onto the diagram. Generators, loads and shunts are elements of their own, any number on any bus, each with its own properties panel (P, Q, V set point, angle, Qmin / Qmax, control mode slack / PV / PQ, in service; line and transformer R, X, B, tap, phase shift, rating; base power). Select several with Shift-click or a drag box, move them together, copy and paste (Ctrl+C / Ctrl+V), delete, undo and redo (Ctrl+Z / Ctrl+Y). The solution updates while you type. |
 | **Load models and study case** | Each load is constant power, constant impedance, constant current or a ZIP mix (P and Q given at 1 pu voltage; the constant-current part is solved by repeating the load flow until the voltages settle). Study case settings: tolerance, maximum iterations, flat start, base power and base voltage, line data in per unit or in ohm and microsiemens. |
 | **Alerts** | The Results tab starts with an ETAP-style alert table: critical and marginal voltages (limits editable), line and transformer loading against the rating, generators at a Q limit, plus generation, load and loss totals. |
+| **Short circuit** | Initial symmetrical short-circuit current at every bus by symmetrical components, IEC 60909 style: three-phase, phase to phase, phase to ground and two phases to ground, with the voltage factor c (maximum or minimum), Sk'' and the peak current. Sources are grid feeders (Sk'' and R/X) or machines (rating and X''d), lines carry R0 and X0 (default three times the positive sequence) and transformers a winding connection for the zero sequence. Loads, shunts and line charging are neglected as in the standard. Three-phase, phase-to-phase and phase-to-ground values are checked against pandapower (`scripts/make_sc_reference.py`, `tests/engine.test.mjs`); the two-phase-to-ground values are checked against the sequence-network relations. |
 | **Cases** | 3-bus 20 kV (the TP network), IEEE 14-bus and IEEE 30-bus from the MATPOWER distribution (taps, shunts, several generators). Import your own JSON case or MATPOWER `.m` file. |
 | **Methods** | Newton-Raphson (polar, analytic Jacobian), fast decoupled (XB) and Gauss-Seidel, with Q-limit switching (PV to PQ) for all three. A comparison tab shows iterations, time and a convergence plot. |
 | **Step by step** | For each method: Ybus as a matrix, the state at each iteration, the mismatch bars, then the Jacobian heat map and correction vector (Newton-Raphson), the constant B' and B'' matrices and the two corrections (fast decoupled) or the per-bus update (Gauss-Seidel), and the convergence plot. Scrub or play the iterations; the diagram shows the intermediate voltages and flows. |
@@ -26,9 +27,9 @@ An AC power flow tool written from scratch: a Python / NumPy package and an inte
 |---|---|
 | ![Editor](docs/figures/studio_editor.png) | ![Step by step](docs/figures/studio_step.png) |
 
-| N-1 | Fast decoupled step by step |
+| N-1 | Short circuit |
 |---|---|
-| ![N-1](docs/figures/studio_n1.png) | ![XB](docs/figures/studio_xb_step.png) |
+| ![N-1](docs/figures/studio_n1.png) | ![Short circuit](docs/figures/studio_sc.png) |
 
 | IEEE 30-bus | Methods |
 |---|---|

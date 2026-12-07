@@ -3,6 +3,7 @@ import {
 } from './loadflow.js';
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf } from './edit.js';
 import { STR } from './i18n.js';
+import { shortCircuit } from './shortcircuit.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
@@ -17,6 +18,7 @@ const S = {
   flows: null, angles: false, names: true, heatBus: 'v', heatLine: 'load',
   tab: 'results', stepIter: 0, playing: null,
   n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
+  sc: { c: 1.1 },
   study: { tol: 1e-8, maxIter: 0, flat: true }, units: 'pu', alert: { vmlo: 0.98, vmhi: 1.02, lmarg: 95 },
   hist: [], histIdx: -1, cases: {},
 };
@@ -349,6 +351,8 @@ function renderInspector() {
     if (g.mode !== 'pq') h += fld(t('v_set'), 'v', +Number(g.v).toFixed(5));
     if (g.mode === 'slack') h += fld(t('angle_deg'), 'angle', g.angle);
     if (g.mode === 'pv') h += fld(t('qmin'), 'qmin', g.qmin) + fld(t('qmax'), 'qmax', g.qmax) + `<p class="note">${t('qlim_note')}</p>`;
+    h += `<h3>${t('sc_data')}</h3>` + fld(t('sc_sk'), 'sk', g.sk) + fld(t('sc_mva'), 'mva', g.mva) + fld(t('sc_xdpp'), 'xdpp', g.xdpp) + fld(t('sc_rx'), 'rx', g.rx) + fld(t('sc_x0x'), 'x0x', g.x0x) +
+      chk(t('sc_grounded'), 'grounded', g.grounded !== false) + `<p class="note">${t('sc_note')}</p>`;
     if (R && g.on) {
       const b = g.bus, others = m.gens.filter((x, k) => k !== it.i && x.on && x.bus === b && x.mode !== 'slack').reduce((a, x) => a + x.p, 0);
       if (g.mode === 'slack') h += `<h3>${t('result_here')}</h3>` + kv([[t('col_pg'), f(R.pGen[b] - others, 2)], [t('col_qg'), f(R.qGen[b], 2)], ['V', f(R.vm[b], 4)]]);
@@ -375,6 +379,7 @@ function renderInspector() {
     h += selectFld(t('from'), 'from', busOpts, br.from) + selectFld(t('to'), 'to', busOpts, br.to);
     const zb = (m.baseKV || 1) ** 2 / m.baseMVA;
     h += (S.units === 'ohm' ? fld(t('r_ohm'), 'r_ohm', +(br.r * zb).toPrecision(6)) + fld(t('x_ohm'), 'x_ohm', +(br.x * zb).toPrecision(6)) + fld(t('b_us'), 'b_us', +(br.b / zb * 1e6).toPrecision(6)) : fld(t('r'), 'r', +br.r.toPrecision(6)) + fld(t('x'), 'x', +br.x.toPrecision(6)) + fld(t('b'), 'b', +br.b.toPrecision(6))) + fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
+    h += `<h3>${t('sc_data')}</h3>` + fld('R0 (pu)', 'r0', br.r0 === undefined ? '' : +br.r0.toPrecision(6)) + fld('X0 (pu)', 'x0', br.x0 === undefined ? '' : +br.x0.toPrecision(6)) + (trafo ? selectFld(t('sc_group'), 'group', [['YNyn', 'YNyn'], ['YNd', 'YNd'], ['Dyn', 'Dyn'], ['Yy', 'Yy / Dd']], br.group || 'YNyn') : '') + `<p class="note">${t('sc_zero_note')}</p>`;
     if (R && br.on) {
       const fl = R.flows[k];
       h += `<h3>${t('result_here')}</h3>` + kv([[t('col_pf'), f(fl.pf, 2)], [t('col_qf'), f(fl.qf, 2)], [t('col_pt'), f(fl.pt, 2)], [t('col_qt'), f(fl.qt, 2)], [t('col_loss'), f(fl.loss, 3)], [t('col_s'), f(fl.s, 1)]]);
@@ -405,9 +410,10 @@ function applyField(inp, doCommit) {
   let val;
   if (inp.type === 'checkbox') val = inp.checked;
   else if (inp.type === 'text' || inp.tagName === 'SELECT') val = inp.value;
-  else if (inp.value.trim() === '') val = (key === 'qmin' || key === 'qmax') ? null : NaN;
+  else if (inp.value.trim() === '') val = (key === 'qmin' || key === 'qmax') ? null : (['sk', 'mva', 'xdpp', 'rx', 'x0x', 'r0', 'x0'].includes(key) ? undefined : NaN);
   else val = parseFloat(inp.value);
   if (typeof val === 'number' && !Number.isFinite(val)) return;
+  if (val === undefined) { const it0 = one(); if (it0) { const tg = m[ITEM[it0.type]][it0.i]; if (key === 'r0' || key === 'x0') { delete tg.r0; delete tg.x0; } else delete tg[key]; pushHistory(); recompute(); } return; }
   if (key.startsWith('sys.')) {
     const k = key.slice(4);
     if (k === 'name') m.name = val;
@@ -772,6 +778,17 @@ function n1HTML() {
     `<div class="steps"><label>${t('n1_vmin')} <input type="number" id="n1-vmin" step="0.01" value="${S.n1.vmin}" style="width:80px"></label><label>${t('n1_vmax')} <input type="number" id="n1-vmax" step="0.01" value="${S.n1.vmax}" style="width:80px"></label><b>${t('n1_summary', { ok, n: data.length, bad, ng })}</b></div>` +
     mkTable([t('n1_elem'), t('n1_status'), t('n1_lowest'), t('col_loss'), t('n1_viol'), ''], rows, { left: [0, 1, 4] });
 }
+function scHTML() {
+  const m = S.model;
+  let rows;
+  try { rows = shortCircuit(scenarioBase(), { c: S.sc.c }); } catch (e) { return `<p class="note">${t('sc_nosrc')}</p>`; }
+  const kA = x => f(x, 3);
+  const body = rows.map(r => `<tr><td class="l">${esc(r.bus)}</td><td>${kA(r.ik3)}</td><td>${kA(r.ip3)}</td><td>${f(r.sk3, 1)}</td><td>${kA(r.ik2)}</td><td>${kA(r.ik1)}</td><td>${kA(r.ik2e)}</td><td>${f(r.rx, 3)}</td></tr>`);
+  const worst = rows.reduce((a2, r) => (r.ik3 > a2.ik3 ? r : a2), rows[0]);
+  return `<p class="note">${t('sc_intro')}</p><div class="steps"><label>${t('sc_c')} <select id="sc-c"><option value="1.1" ${S.sc.c === 1.1 ? 'selected' : ''}>1.10 (${t('sc_max')})</option><option value="1" ${S.sc.c === 1 ? 'selected' : ''}>1.00 (${t('sc_min')})</option></select></label><b>${t('sc_worst', { b: esc(worst.bus), i: f(worst.ik3, 2) })}</b></div>` +
+    mkTable([t('bus'), "Ik3'' (kA)", 'ip (kA)', "Sk'' (MVA)", "Ik2'' (kA)", "Ik1'' (kA)", "Ik2E'' (kA)", 'R/X'], body) + `<p class="note">${t('sc_note2')}</p>`;
+}
+
 function pvHTML() {
   const m0 = scenarioBase(), m = flatten(m0);
   withOutage(m0);
@@ -796,7 +813,7 @@ function renderTab() {
   const body = $('#tabbody');
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
   if (S.tab !== 'step' && S.playing) stopPlay();
-  const heavy = S.tab === 'n1' || S.tab === 'pv' || S.tab === 'methods';
+  const heavy = S.tab === 'n1' || S.tab === 'pv' || S.tab === 'methods' || S.tab === 'sc';
   const draw = () => {
     if (S.err && S.tab !== 'results') { body.innerHTML = `<p class="note">${t('fail', { why: esc(whyText(S.err)) })}</p>`; return; }
     const sc = body.scrollTop;
@@ -804,6 +821,7 @@ function renderTab() {
     else if (S.tab === 'step') { body.innerHTML = stepHTML(); bindStep(); renderDiagram($('#diagram')); }
     else if (S.tab === 'methods') body.innerHTML = methodsHTML();
     else if (S.tab === 'n1') { body.innerHTML = n1HTML(); bindN1(); }
+    else if (S.tab === 'sc') { body.innerHTML = scHTML(); const sel = $('#sc-c'); if (sel) sel.onchange = () => { S.sc.c = +sel.value; renderTab(); }; }
     else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
     body.scrollTop = sc;
   };
@@ -912,7 +930,7 @@ function renderChrome() {
   $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
   $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
   $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
-  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', pv: 'tab_pv' };
+  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv' };
   document.querySelectorAll('#tabs button').forEach(b => { b.textContent = t(tabs[b.dataset.tab]); });
   $('#f-1').textContent = t('footer'); $('#f-2').textContent = t('footer2'); $('#f-3').textContent = t('source_text');
   const mo = $('#sel-method'); mo.innerHTML = METHODS.map(me => `<option value="${me}" ${me === S.method ? 'selected' : ''}>${t(me)}</option>`).join('');

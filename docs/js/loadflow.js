@@ -39,6 +39,7 @@ export function modelFromCase(d) {
     gens.push({
       bus: i, name: g.name || ('G' + (gens.length + 1)), mode, p: g.pg || 0, q: g.qg || 0, v: g.vg !== undefined ? g.vg : buses[i].vm, angle: g.angle !== undefined ? g.angle : buses[i].va,
       qmin: g.qmin !== undefined ? g.qmin : null, qmax: g.qmax !== undefined ? g.qmax : null, on: g.status === undefined ? true : !!g.status,
+      sk: g.sk, mva: g.mva, xdpp: g.xdpp, rx: g.rx, x0x: g.x0x, grounded: g.grounded,
     });
   });
   const branches = d.branches.map(br => {
@@ -48,6 +49,8 @@ export function modelFromCase(d) {
       tap: br.tap || 1, shift: br.shift || 0, on: br.status === undefined ? true : !!br.status, rate: br.rate || 0,
     };
     if (br.kind) o.kind = br.kind;
+    if (br.r0 !== undefined) { o.r0 = br.r0 * k; o.x0 = br.x0 * k; }
+    if (br.group) o.group = br.group;
     return o;
   });
   const m = { name: d.name || '', source: d.source || '', baseMVA, baseKV: d.base_kv || 1, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches, gens, loads, shunts };
@@ -96,6 +99,7 @@ export function modelToCase(m0) {
   const gens = (m0.gens || []).map(g => {
     const o = { bus: id(g.bus), name: g.name, mode: g.mode, pg: g.p, qg: g.q, vg: g.v, angle: g.angle, status: g.on ? 1 : 0 };
     if (Number.isFinite(g.qmax)) { o.qmax = g.qmax; o.qmin = g.qmin; }
+    ['sk', 'mva', 'xdpp', 'rx', 'x0x', 'grounded'].forEach(k => { if (g[k] !== undefined) o[k] = g[k]; });
     return o;
   });
   const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, p: l.p, q: l.q, status: l.on ? 1 : 0, cp: loadShares(l).cp, ci: loadShares(l).ci, cz: loadShares(l).cz }));
@@ -103,6 +107,8 @@ export function modelToCase(m0) {
   const branches = m.branches.map(br => {
     const o = { from: id(br.from), to: id(br.to), r: br.r, x: br.x, b: br.b, tap: br.tap, shift: br.shift, rate: br.rate, status: br.on ? 1 : 0 };
     if (br.kind) o.kind = br.kind;
+    if (br.r0 !== undefined) { o.r0 = br.r0; o.x0 = br.x0; }
+    if (br.group) o.group = br.group;
     return o;
   });
   return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: m.baseKV || 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches, gens, loads, shunts };

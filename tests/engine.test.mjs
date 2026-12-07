@@ -176,3 +176,31 @@ test('per-bus load output matches the load models', () => {
   const qGen = r.qGen.reduce((a, b) => a + b, 0), qLoad = r.loadQ.reduce((a, b) => a + b, 0);
   assert.ok(Math.abs(qGen - qLoad - r.totalLossQ) < 1e-6, 'reactive balance');
 });
+
+import { shortCircuit } from '../docs/js/shortcircuit.js';
+const scRef = JSON.parse(fs.readFileSync(new URL('./sc_reference.json', import.meta.url)));
+test('short circuit: 3-phase, 2-phase and 1-phase-to-ground at every bus match pandapower (IEC 60909, maximum case)', () => {
+  const m = load('three_bus');
+  m.gens[0].sk = 1000; m.gens[0].rx = 0.1; m.gens[1].on = false;
+  const r = shortCircuit(m, { c: 1.1 });
+  r.forEach((x, i) => {
+    assert.ok(Math.abs(x.ik3 - scRef['3ph'][i]) < 1e-6 * 100, '3ph ' + i + ' ' + x.ik3 + ' vs ' + scRef['3ph'][i]);
+    assert.ok(Math.abs(x.ik2 - scRef['2ph'][i]) < 1e-6 * 100, '2ph ' + i);
+    assert.ok(Math.abs(x.ik1 - scRef['1ph'][i]) < 1e-6 * 100, '1ph ' + i);
+  });
+});
+
+test('short circuit: sequence relations, a generator adds current, an open zero-sequence gives no ground current', () => {
+  const m = load('three_bus');
+  m.gens[0].sk = 1000; m.gens[1].mva = 80; m.gens[1].xdpp = 0.15;
+  const withG = shortCircuit(m), g2 = cloneModel(m); g2.gens[1].on = false;
+  const without = shortCircuit(g2);
+  withG.forEach((x, i) => { assert.ok(x.ik3 > without[i].ik3); assert.ok(x.ik2 < x.ik3 && x.ik2e > 0); });
+  // two-phase fault current = sqrt(3)/2 of the three-phase one when Z1 = Z2
+  withG.forEach(x => assert.ok(Math.abs(x.ik2 / x.ik3 - Math.sqrt(3) / 2) < 1e-9));
+  // all lines open for zero sequence (huge r0/x0) and ungrounded sources: ground fault current vanishes
+  const m2 = cloneModel(m); m2.gens.forEach(g => { g.grounded = false; });
+  shortCircuit(m2).forEach(x => assert.ok(x.ik1 < 1e-3));
+  // no source data at all is reported
+  const m3 = load('ieee14'); assert.throws(() => shortCircuit(m3), /no_sc_source/);
+});
