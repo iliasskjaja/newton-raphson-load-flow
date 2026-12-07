@@ -5,7 +5,7 @@ import {
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf, setGenCategory, saveGenCategory, setLoadCategory, setLoadPct } from './edit.js';
 import { STR } from './i18n.js';
 import { shortCircuit } from './shortcircuit.js';
-import { busPF, sizeCapacitor } from './compensation.js';
+import { busPF, sizeCapacitor, regulateTap } from './compensation.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
@@ -415,6 +415,10 @@ function renderInspector() {
       h += `<h3>${t('trafo_name')}</h3>` + fld(t('trafo_mva'), 'mva', sn) + fld('%Z', 'zpct', +zp.toPrecision(5)) + fld('X/R', 'xr', +xr.toPrecision(5)) + fld('%R', 'rpct', +(br.r * sn / m.baseMVA * 100).toPrecision(5)) + fld('%X', 'xpct', +(br.x * sn / m.baseMVA * 100).toPrecision(5)) + `<p class="note">${t('trafo_note')}</p>`;
     }
     h += fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
+    if (br.on) {
+      const cb = S.tapBus && S.tapBus.k === k ? S.tapBus.bus : br.to, tv = S.tapV && S.tapV.k === k ? S.tapV.v : 1;
+      h += `<h3>${t('tapreg_title')}</h3>` + selectFld(t('tapreg_bus'), 'tap_bus', [[br.from, bname(m, br.from)], [br.to, bname(m, br.to)]], cb) + fld(t('tapreg_v'), 'tap_v', tv) + `<p class="acts"><button data-tapreg="1">${t('tapreg_apply')}</button></p><p class="note">${S.tapMsg && S.tapMsg.k === k ? S.tapMsg.text : t('tapreg_note')}</p>`;
+    }
     h += `<h3>${t('sc_data')}</h3>` + fld('R0 (pu)', 'r0', br.r0 === undefined ? '' : +br.r0.toPrecision(6)) + fld('X0 (pu)', 'x0', br.x0 === undefined ? '' : +br.x0.toPrecision(6)) + (trafo ? selectFld(t('sc_group'), 'group', [['YNyn', 'YNyn'], ['YNd', 'YNd'], ['Dyn', 'Dyn'], ['Yy', 'Yy / Dd']], br.group || 'YNyn') : '') + `<p class="note">${t('sc_zero_note')}</p>`;
     if (R && br.on) {
       const fl = R.flows[k];
@@ -438,6 +442,7 @@ function renderInspector() {
   el.querySelectorAll('[data-act=del]').forEach(b => { b.onclick = () => deleteSel(); });
   el.querySelectorAll('[data-act=copy]').forEach(b => { b.onclick = () => { copySel(); pasteSel(); }; });
   el.querySelectorAll('[data-pick]').forEach(b => { b.onclick = () => { const [ty, i] = b.dataset.pick.split(':'); S.sel = [{ type: ty, i: +i }]; renderAll(); }; });
+  el.querySelectorAll('[data-tapreg]').forEach(b => { b.onclick = () => { const k = one().i, br = S.model.branches[k], cb = S.tapBus && S.tapBus.k === k ? S.tapBus.bus : br.to, tv = S.tapV && S.tapV.k === k ? S.tapV.v : 1; let r; try { r = regulateTap(S.model, k, cb, tv); } catch (e) { r = null; } if (!r) { S.tapMsg = { k, text: t('tapreg_fail') }; renderAll(); return; } br.tap = r.tap; S.tapMsg = { k, text: t('tapreg_done', { tap: r.tap.toFixed(4), v: r.v.toFixed(4) }) }; pushHistory(); recompute(); }; });
   el.querySelectorAll('[data-pfc]').forEach(b => { b.onclick = () => { const bus = one().i; let r; try { r = sizeCapacitor(S.model, bus, S.pfcTarget || 0.95); } catch (e) { return; } if (!r) return; const old = S.model.shunts.find(h => h.name === r.name); if (old) { old.b = r.b; old.on = true; } else S.model.shunts.push({ bus, name: r.name, g: 0, b: r.b, on: true }); pushHistory(); recompute(); }; });
   el.querySelectorAll('[data-add]').forEach(b => { b.onclick = () => { const bus = one().i, ty = b.dataset.add; S.sel = [ty === 'gen' ? addGen(S.model, bus) : ty === 'load' ? addLoad(S.model, bus) : addShunt(S.model, bus)]; commit(); }; });
 }
@@ -492,6 +497,8 @@ function applyField(inp, doCommit) {
     const tot = tgt[o[0]] + tgt[o[1]];
     if (tot > 0) { tgt[o[0]] = tgt[o[0]] / tot * Math.max(0, rest); tgt[o[1]] = tgt[o[1]] / tot * Math.max(0, rest); } else { tgt[o[0]] = Math.max(0, rest); }
   } else if (key === 'kind') { if (val === 'trafo') tgt.kind = 'trafo'; else delete tgt.kind; doCommit = true; }
+  else if (key === 'tap_bus') { S.tapBus = { k: S.sel[0].i, bus: +val }; return; }
+  else if (key === 'tap_v') { if (val <= 0) return; S.tapV = { k: S.sel[0].i, v: val }; return; }
   else if (key === 'pfc_target') { if (val <= 0 || val > 1) return; S.pfcTarget = val; return; }
   else if (key === 'gcat') { if (val) setGenCategory(tgt, val); else delete tgt.cat; doCommit = true; }
   else if (key === 'lcat') { if (val) setLoadCategory(tgt, val); else delete tgt.cat; doCommit = true; }

@@ -33,3 +33,21 @@ export function sizeCapacitor(m0, bus, targetPF, name = PFC_NAME(m0.buses[bus].n
   }
   return { b: sh.b, name, before, after: busPF(m, bus) };
 }
+
+// Voltage regulation by transformer tap. Tries every tap position of the transformer and keeps the one
+// that brings the controlled bus closest to the target voltage (no assumption that voltage is monotonic in the tap).
+// The tap is the off-nominal ratio on the from side, like the model's own tap field.
+export function regulateTap(m0, branch, bus, targetV, { step = 0.0125, range = 0.10, qLimits = false } = {}) {
+  const m = cloneModel(m0), br = m.branches[branch];
+  if (!br) throw new Error('no such branch');
+  const n = Math.round(range / step), cur = br.tap && br.tap !== 0 ? br.tap : 1, out = [];
+  for (let k = -n; k <= n; k++) {
+    const tap = Math.round((1 + k * step) * 1e6) / 1e6;
+    br.tap = tap;
+    try { const r = solve(m, { qLimits }); out.push({ tap, v: r.vm[bus], err: Math.abs(r.vm[bus] - targetV) }); } catch (e) { /* tap position does not solve */ }
+  }
+  if (!out.length) return null;
+  const best = out.reduce((a, c) => (c.err < a.err ? c : a));
+  br.tap = cur; const now = solve(m, { qLimits }).vm[bus];
+  return { tap: best.tap, v: best.v, before: { tap: cur, v: now }, positions: out };
+}

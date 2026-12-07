@@ -247,3 +247,20 @@ test('capacitor sizing reaches the target power factor at the bus', async () => 
   assert.ok(solve(m2).vm[2] > solve(m).vm[2]); assert.ok(solve(m2).totalLoss < solve(m).totalLoss);
   assert.ok(Math.abs(busPF(m2, 2).pf - 0.95) < 1e-6);
 });
+
+test('tap regulation picks the tap position that brings the bus closest to the target voltage', async () => {
+  const { regulateTap } = await import('../docs/js/compensation.js');
+  const m = load('ieee14');
+  const k = m.branches.findIndex(b => b.tap && b.tap !== 1);
+  assert.ok(k >= 0);
+  const bus = m.branches[k].to, v0 = solve(m).vm[bus];
+  const target = v0 + 0.02;
+  const r = regulateTap(m, k, bus, target);
+  assert.ok(Math.abs(r.v - target) < Math.abs(v0 - target));
+  assert.ok(r.positions.every(p => p.err >= Math.abs(r.v - target) - 1e-12));
+  // the reported voltage is what a full solve gives with that tap in the model
+  m.branches[k].tap = r.tap; assert.ok(Math.abs(solve(m).vm[bus] - r.v) < 1e-9);
+  // the original model is untouched and the step grid is 1.25 percent
+  const m2 = load('ieee14'); const t0 = m2.branches[k].tap; regulateTap(m2, k, bus, target); assert.equal(m2.branches[k].tap, t0);
+  assert.ok(Math.abs(((r.tap - 1) / 0.0125) - Math.round((r.tap - 1) / 0.0125)) < 1e-6);
+});
