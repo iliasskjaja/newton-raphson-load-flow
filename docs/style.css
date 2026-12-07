@@ -106,3 +106,22 @@ footer p{margin:3px 0}
   #report th:first-child,#report td:first-child{text-align:left}
   #report svg{width:100%;height:auto;background:#fff;border:1px solid #bbb}
 }
+
+.opts label.sel{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px}
+.opts select{padding:3px 6px}
+@media (max-width:700px){
+  .top{padding:10px 12px}.brand h1{font-size:17px}.brand p{display:none}
+  .controls{gap:8px}.controls label{font-size:10px}
+  main{padding:10px 8px;gap:10px}.panel{margin:0 8px 10px}
+  .stage{padding:6px}
+  .toolbar{gap:6px}.seg button{padding:6px 8px;font-size:12.5px}.opts{margin-left:0;gap:8px}
+  .banner{font-size:12px}
+  .legend{position:static;border-radius:0;border:0;border-top:1px solid var(--line);flex-wrap:wrap;gap:10px}
+  .legend .bar{width:100px}
+  .fld{grid-template-columns:1fr 100px}
+  .tabs button{padding:8px 10px;font-size:13px}
+  .tabbody{padding:10px}
+  .steps input[type=range]{width:100%}
+  .grid2{grid-template-columns:1fr}
+  table.dt{font-size:11.5px}
+}

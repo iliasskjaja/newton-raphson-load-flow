@@ -16,9 +16,9 @@ An AC power flow tool written from scratch: a Python / NumPy package and an inte
 | **Network editor** | Add and delete buses and lines, drag buses, set swing / PV / PQ, loads, generation, voltage set points, Q limits, shunts, line R / X / B, transformer tap ratio and phase shift, ratings, line in or out of service. Undo and redo. The solution updates while you type. |
 | **Cases** | 3-bus 20 kV (the TP network), IEEE 14-bus and IEEE 30-bus from the MATPOWER distribution (taps, shunts, several generators). Import your own JSON case or MATPOWER `.m` file. |
 | **Methods** | Newton-Raphson (polar, analytic Jacobian), fast decoupled (XB) and Gauss-Seidel, with Q-limit switching (PV to PQ) for all three. A comparison tab shows iterations, time and a convergence plot. |
-| **Step by step** | Ybus as a matrix, the state at each iteration, the mismatch bars, the Jacobian heat map, the correction vector and the convergence plot. Scrub or play the iterations; the diagram shows the intermediate voltages and flows. |
+| **Step by step** | For each method: Ybus as a matrix, the state at each iteration, the mismatch bars, then the Jacobian heat map and correction vector (Newton-Raphson), the constant B' and B'' matrices and the two corrections (fast decoupled) or the per-bus update (Gauss-Seidel), and the convergence plot. Scrub or play the iterations; the diagram shows the intermediate voltages and flows. |
 | **Studies** | N-1 on every line and every non-swing generator (voltage limits, ratings, islanding, no solution). Loading margin and PV curve by stepping all loads up until the flow stops converging. A load multiplier slider on the diagram. |
-| **Output** | Voltage heat on the buses, loading heat and animated direction of the flows on the lines. Export the case (JSON), the results (CSV), the diagram (PNG) and a printable report (PDF through the print dialog). |
+| **Output** | Bus colour by voltage or angle, line colour by loading or by losses, animated direction of the flows on the lines. Export the case (JSON), the results (CSV), the diagram (PNG) and a printable report (PDF through the print dialog). |
 
 | Step by step | N-1 |
 |---|---|

@@ -67,3 +67,11 @@ test('invalid networks are rejected', () => {
   const m2 = load('ieee14'); m2.buses[0].type = 'pq';
   assert.throws(() => solve(m2), /no_swing/);
 });
+
+test('step traces: fast decoupled records both corrections, Gauss-Seidel ends on the converged state', () => {
+  const fd = solve(load('ieee14'), { method: 'fast_decoupled', flat: true });
+  assert.ok(fd.trace[0].dth.length === 13 && fd.trace[0].dv.length === 9);
+  assert.ok(fd.extra.bp.length === 13 && fd.extra.bpp.length === 9);
+  const gs = solve(load('three_bus'), { method: 'gauss_seidel', flat: true });
+  assert.ok(gs.trace.at(-1).err < 1e-8 && gs.trace.at(-1).iter === gs.iterations);
+});

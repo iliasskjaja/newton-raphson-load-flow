@@ -13,7 +13,7 @@ const S = {
   caseName: 'three_bus', model: null, res: null, err: null, base: null,
   method: 'newton', qLimits: false, tool: 'select', sel: null, pending: null,
   lam: 1, lamGen: true, outage: null,
-  flows: null, angles: false, names: true,
+  flows: null, angles: false, names: true, heatBus: 'v', heatLine: 'load',
   tab: 'results', stepIter: 0, playing: null,
   n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
   hist: [], histIdx: -1, cases: {},
@@ -111,6 +111,10 @@ function vColor(v, light) {
   else for (let i = 0; i < stops.length - 1; i++) if (v >= stops[i][0] && v < stops[i + 1][0]) h = lerp(stops[i][1], stops[i + 1][1], (v - stops[i][0]) / (stops[i + 1][0] - stops[i][0]));
   return `hsl(${h.toFixed(0)} ${light ? 70 : 78}% ${light ? 45 : 55}%)`;
 }
+function aColor(a, lo, hi) {
+  const u = hi - lo < 1e-9 ? 0 : (a - lo) / (hi - lo);
+  return `hsl(${(215 - 215 * u).toFixed(0)} 75% 55%)`;
+}
 function lColor(r) {
   const stops = [[0, [56, 189, 248]], [0.5, [163, 230, 53]], [0.8, [251, 191, 36]], [1, [239, 68, 68]]];
   r = Math.max(0, Math.min(1, r));
@@ -136,16 +140,18 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
   const m = S.scn || S.model, R = interactive ? diagramState() : S.res;
   const light = theme === 'light';
   const ink = light ? '#111827' : '#e2e8f0', muted = light ? '#4b5563' : '#93a1ba', edge = light ? '#374151' : '#0b1220';
-  let maxS = 0;
-  if (R) R.flows.forEach(fl => { if (fl.s > maxS) maxS = fl.s; });
+  let maxS = 0, maxLoss = 0, aMin = 0, aMax = 0;
+  if (R) { R.flows.forEach(fl => { if (fl.s > maxS) maxS = fl.s; if (fl.loss > maxLoss) maxLoss = fl.loss; }); aMin = Math.min(...R.va); aMax = Math.max(...R.va); }
   let out = '';
   // branches
   m.branches.forEach((br, k) => {
     const a = m.buses[br.from], b = m.buses[br.to];
     const fl = R ? R.flows[k] : null;
     const rated = br.rate > 0;
-    const ratio = fl && br.on ? (rated ? fl.s / br.rate : (maxS > 0 ? fl.s / maxS : 0)) : 0;
-    const col = !br.on ? (light ? '#9ca3af' : '#475569') : (R ? lColor(rated ? ratio : ratio * 0.8) : (light ? '#6b7280' : '#64748b'));
+    let ratio = fl && br.on ? (rated ? fl.s / br.rate : (maxS > 0 ? fl.s / maxS : 0)) : 0;
+    let cr = rated ? ratio : ratio * 0.8;
+    if (S.heatLine === 'loss') { ratio = cr = fl && br.on && maxLoss > 0 ? Math.sqrt(Math.max(0, fl.loss) / maxLoss) : 0; }
+    const col = !br.on ? (light ? '#9ca3af' : '#475569') : (R ? lColor(cr) : (light ? '#6b7280' : '#64748b'));
     const w = br.on ? 2.2 + (R && maxS > 0 ? 4.5 * Math.sqrt(fl.s / maxS) : 0) : 1.6;
     const sel = S.sel && S.sel.type === 'br' && S.sel.i === k;
     const tip = `${esc(a.name)}-${esc(b.name)}` + (fl && br.on ? `  P ${f(fl.pf, 2)} MW  Q ${f(fl.qf, 2)} Mvar  S ${f(fl.s, 1)} MVA  loss ${f(fl.loss, 3)} MW` : '  (out of service)');
@@ -171,7 +177,7 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
   // buses
   m.buses.forEach((b, i) => {
     const v = R ? R.vm[i] : null;
-    const fill = v !== null ? vColor(v, light) : (light ? '#9ca3af' : '#64748b');
+    const fill = v === null ? (light ? '#9ca3af' : '#64748b') : (S.heatBus === 'a' ? aColor(R.va[i], aMin, aMax) : vColor(v, light));
     const [lo, hi] = VLIM();
     const regulated = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(R && R.qLimited && i in R.qLimited));
     const bad = v !== null && !regulated && (v < lo || v > hi);
@@ -206,11 +212,18 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
 
 function renderLegend() {
   const vstops = [0.9, 0.95, 1.0, 1.05, 1.1].map(v => vColor(v)).join(',');
+  const astops = [0, 0.25, 0.5, 0.75, 1].map(u => aColor(u, 0, 1)).join(',');
   const lstops = [0, 0.25, 0.5, 0.75, 1].map(r => lColor(r)).join(',');
   const rated = S.scn && S.scn.branches.some(b => b.rate > 0);
-  $('#legend').innerHTML =
-    `<div><div>${t('legend_v')}</div><i class="bar" style="background:linear-gradient(90deg,${vstops})"></i><div class="scale"><span>0.90</span><span>1.00</span><span>1.10</span></div></div>` +
-    `<div><div>${t('legend_l')}, % ${rated ? t('legend_l_rated') : t('legend_l_rel')}</div><i class="bar" style="background:linear-gradient(90deg,${lstops})"></i><div class="scale"><span>0</span><span>50</span><span>100%</span></div></div>`;
+  const R = S.res;
+  const amin = R ? Math.min(...R.va) : 0, amax = R ? Math.max(...R.va) : 0;
+  const busLeg = S.heatBus === 'a'
+    ? `<div><div>${t('legend_a')}</div><i class="bar" style="background:linear-gradient(90deg,${astops})"></i><div class="scale"><span>${amin.toFixed(1)}</span><span>${amax.toFixed(1)}</span></div></div>`
+    : `<div><div>${t('legend_v')}</div><i class="bar" style="background:linear-gradient(90deg,${vstops})"></i><div class="scale"><span>0.90</span><span>1.00</span><span>1.10</span></div></div>`;
+  const lineLeg = S.heatLine === 'loss'
+    ? `<div><div>${t('legend_loss')}, % ${t('legend_loss_u')}</div><i class="bar" style="background:linear-gradient(90deg,${lstops})"></i><div class="scale"><span>0</span><span>25</span><span>100%</span></div></div>`
+    : `<div><div>${t('legend_l')}, % ${rated ? t('legend_l_rated') : t('legend_l_rel')}</div><i class="bar" style="background:linear-gradient(90deg,${lstops})"></i><div class="scale"><span>0</span><span>50</span><span>100%</span></div></div>`;
+  $('#legend').innerHTML = busLeg + lineLeg;
 }
 
 function renderBanner() {
@@ -460,31 +473,57 @@ function ybusHTML(m) {
 function stepHTML() {
   const m = S.scn;
   let res;
-  try { res = solve(m, { method: 'newton', qLimits: S.qLimits }); } catch (e) { S.stepRes = null; return `<p class="note">${t('fail', { why: esc(whyText(String(e.message))) })}</p>`; }
+  try { res = solve(m, { method: S.method, qLimits: S.qLimits }); } catch (e) { S.stepRes = null; return `<p class="note">${t('fail', { why: esc(whyText(String(e.message))) })}</p>`; }
   S.stepRes = res;
-  const tr = res.trace, N = tr.length - 1;
+  const me = S.method, tr = res.trace, N = tr.length - 1;
   S.stepIter = Math.max(0, Math.min(S.stepIter, N));
   const k = S.stepIter, st = tr[k], n = m.buses.length;
   const names = m.buses.map(b => esc(b.name));
-  const pvpq = st.pvpq || tr[0].pvpq, pq = st.pq || tr[0].pq;
-  let h = `<p class="note">${t('step_intro')} ${S.method !== 'newton' ? t('step_note_method') : ''}</p>`;
+  const pvpq = tr[0].pvpq, pq = tr[0].pq;
+  const lastIter = tr[N].iter;
+  let h = `<p class="note">${t('step_intro')} ${t('step_what_' + me)}</p>`;
   h += `<div class="steps"><button id="st-prev">◀ ${t('prev')}</button><button id="st-play">${S.playing ? '❚❚ ' + t('pause') : '▶ ' + t('play')}</button><button id="st-next">${t('next')} ▶</button>` +
-    `<input type="range" id="st-range" min="0" max="${N}" value="${k}"><b>${t('iter')} ${k} / ${N}</b><span style="color:var(--muted)">${t('max_mis')} ${st.err.toExponential(2)} pu</span></div>`;
+    `<input type="range" id="st-range" min="0" max="${N}" value="${k}"><b>${t('iter')} ${st.iter} / ${lastIter}</b><span style="color:var(--muted)">${t('max_mis')} ${st.err.toExponential(2)} pu</span></div>`;
   h += `<div class="stepcard"><h4>${t('st_ybus_t')}</h4><p>${t('st_ybus')}</p>${ybusHTML(m)}</div>`;
-  h += `<div class="stepcard"><h4>${t('st_state_t', { k })}</h4><p>${k === 0 ? t('st_state0') : t('st_state', { k })}</p>` +
+  h += `<div class="stepcard"><h4>${t('st_state_t', { k: st.iter })}</h4><p>${st.iter === 0 ? t('st_state0') : t('st_state', { k: st.iter })}</p>` +
     mkTable([t('bus'), t('type'), 'V (pu)', 'θ (deg)'], m.buses.map((b, i) => `<tr><td>${names[i]}</td><td class="l">${t(b.type)}</td><td>${f(st.vm[i], 5)}</td><td>${f(st.va[i] * 180 / Math.PI, 4)}</td></tr>`)) + '</div>';
   const tol = 1e-8;
-  const mx = Math.max(1e-12, ...st.dp.map(Math.abs), ...st.dq.map(Math.abs));
-  const bars = (labels, vals, kind) => labels.map((lb, i) => { const v = vals[i], w = Math.abs(v) / mx * 50; return `<div class="barrow"><span>${kind} ${lb}</span><div class="track"><div class="fill" style="background:${v >= 0 ? '#f87171' : '#60a5fa'};left:${v >= 0 ? 50 : 50 - w}%;width:${w}%"></div></div><span>${v.toExponential(2)}</span></div>`; }).join('');
-  h += `<div class="stepcard"><h4>${t('st_mis_t')}</h4><p>${t('st_mis', { base: m.baseMVA, tol: tol.toExponential(0) })}</p><div class="grid2"><div>${bars(pvpq.map(i => names[i]), st.dp, 'ΔP')}</div><div>${bars(pq.map(i => names[i]), st.dq, 'ΔQ')}</div></div></div>`;
-  if (st.J) {
-    const lab = pvpq.map(i => 'Δθ ' + names[i]).concat(pq.map(i => 'ΔV ' + names[i]));
-    const rl = pvpq.map(i => 'P ' + names[i]).concat(pq.map(i => 'Q ' + names[i]));
-    h += `<div class="stepcard"><h4>${t('st_jac_t')} (${st.J.length} × ${st.J.length})</h4><p>${t('st_jac')}</p>${matrixHTML(rl, lab, st.J, { digits: 1, numbers: st.J.length <= 13 })}</div>`;
-    h += `<div class="stepcard"><h4>${t('st_dx_t')}</h4><p>${t('st_dx')}</p><div class="grid2"><div>${bars(pvpq.map(i => names[i]), st.dx.slice(0, pvpq.length), 'Δθ')}</div><div>${bars(pq.map(i => names[i]), st.dx.slice(pvpq.length), 'ΔV')}</div></div></div>`;
-  } else h += `<div class="stepcard"><h4>✔ ${t('st_done')}</h4></div>`;
+  const { G, B } = buildYbus(m);
+  const Pc = new Array(n).fill(0), Qc = new Array(n).fill(0);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const th = st.va[i] - st.va[j]; Pc[i] += st.vm[i] * st.vm[j] * (G[i][j] * Math.cos(th) + B[i][j] * Math.sin(th)); Qc[i] += st.vm[i] * st.vm[j] * (G[i][j] * Math.sin(th) - B[i][j] * Math.cos(th)); }
+  const dp = pvpq.map(i => ((m.buses[i].genOn ? m.buses[i].pg : 0) - m.buses[i].pd) / m.baseMVA - Pc[i]);
+  const dq = pq.map(i => ((m.buses[i].genOn ? m.buses[i].qg : 0) - m.buses[i].qd) / m.baseMVA - Qc[i]);
+  const mx = Math.max(1e-12, ...dp.map(Math.abs), ...dq.map(Math.abs));
+  const bars = (labels, vals, kind, scale = mx) => labels.map((lb, i) => { const v = vals[i], w = Math.min(50, Math.abs(v) / scale * 50); return `<div class="barrow"><span>${kind} ${lb}</span><div class="track"><div class="fill" style="background:${v >= 0 ? '#f87171' : '#60a5fa'};left:${v >= 0 ? 50 : 50 - w}%;width:${w}%"></div></div><span>${v.toExponential(2)}</span></div>`; }).join('');
+  h += `<div class="stepcard"><h4>${t('st_mis_t')}</h4><p>${t('st_mis', { base: m.baseMVA, tol: tol.toExponential(0) })}</p><div class="grid2"><div>${bars(pvpq.map(i => names[i]), dp, 'ΔP')}</div><div>${bars(pq.map(i => names[i]), dq, 'ΔQ')}</div></div></div>`;
+  if (me === 'newton') {
+    if (st.J) {
+      const lab = pvpq.map(i => 'Δθ ' + names[i]).concat(pq.map(i => 'ΔV ' + names[i]));
+      const rl = pvpq.map(i => 'P ' + names[i]).concat(pq.map(i => 'Q ' + names[i]));
+      h += `<div class="stepcard"><h4>${t('st_jac_t')} (${st.J.length} × ${st.J.length})</h4><p>${t('st_jac')}</p>${matrixHTML(rl, lab, st.J, { digits: 1, numbers: st.J.length <= 13 })}</div>`;
+      const dxs = Math.max(1e-12, ...st.dx.map(Math.abs));
+      h += `<div class="stepcard"><h4>${t('st_dx_t')}</h4><p>${t('st_dx')}</p><div class="grid2"><div>${bars(pvpq.map(i => names[i]), st.dx.slice(0, pvpq.length), 'Δθ', dxs)}</div><div>${bars(pq.map(i => names[i]), st.dx.slice(pvpq.length), 'ΔV', dxs)}</div></div></div>`;
+    } else h += `<div class="stepcard"><h4>✔ ${t('st_done')}</h4></div>`;
+  } else if (me === 'fast_decoupled') {
+    if (st.dth) {
+      const bp = res.extra.bp, bpp = res.extra.bpp;
+      h += `<div class="stepcard"><h4>${t('st_bp_t')}</h4><p>${t('st_bp')}</p><div class="grid2"><div><b>B' (${bp.length}×${bp.length})</b>${matrixHTML(pvpq.map(i => names[i]), pvpq.map(i => names[i]), bp, { digits: 1, numbers: bp.length <= 13 })}</div>` +
+        `<div><b>B'' (${bpp.length}×${bpp.length})</b>${bpp.length ? matrixHTML(pq.map(i => names[i]), pq.map(i => names[i]), bpp, { digits: 1, numbers: bpp.length <= 13 }) : ''}</div></div></div>`;
+      const sc = Math.max(1e-12, ...st.dth.map(Math.abs), ...st.dv.map(Math.abs));
+      h += `<div class="stepcard"><h4>${t('st_fd_t')}</h4><p>${t('st_fd')}</p><div class="grid2"><div>${bars(pvpq.map(i => names[i]), st.dth, 'Δθ', sc)}</div><div>${bars(pq.map(i => names[i]), st.dv, 'ΔV', sc)}</div></div></div>`;
+    } else h += `<div class="stepcard"><h4>✔ ${t('st_done')}</h4></div>`;
+  } else {
+    const prev = k > 0 ? tr[k - 1] : null;
+    if (prev) {
+      const dv = pvpq.map(i => st.vm[i] - prev.vm[i]), da = pvpq.map(i => (st.va[i] - prev.va[i]) * 180 / Math.PI);
+      const sc = Math.max(1e-12, ...dv.map(Math.abs));
+      const sa = Math.max(1e-12, ...da.map(Math.abs));
+      h += `<div class="stepcard"><h4>${t('st_gs_t')}</h4><p>${t('st_gs')}</p>${st.iter - prev.iter > 1 ? `<p>${t('st_gs_skip', { n: st.iter - prev.iter })}</p>` : ''}<div class="grid2"><div>${bars(pvpq.map(i => names[i]), dv, 'ΔV', sc)}</div><div>${bars(pvpq.map(i => names[i]), da, 'Δθ°', sa)}</div></div></div>`;
+    } else h += `<div class="stepcard"><h4>${t('st_gs_t')}</h4><p>${t('st_gs')}</p></div>`;
+    if (k === N) h += `<div class="stepcard"><h4>✔ ${t('st_done')}</h4></div>`;
+  }
   const pts = res.history.map((e, i) => [i, Math.max(e, 1e-16)]);
-  h += `<div class="stepcard"><h4>${t('st_conv')}</h4><p>${t('st_quad')}</p>${chart({ series: [{ pts, color: '#38bdf8', dots: true }], ylog: true, xlabel: t('iter'), ylabel: 'max |Δ| (pu)', vline: k, w: 560, h: 240 })}</div>`;
+  h += `<div class="stepcard"><h4>${t('st_conv')}</h4><p>${t(me === 'newton' ? 'st_quad' : me === 'fast_decoupled' ? 'st_lin_fd' : 'st_lin_gs')}</p>${chart({ series: [{ pts, color: '#38bdf8', dots: N < 40 }], ylog: true, xlabel: t('iter'), ylabel: 'max |Δ| (pu)', vline: st.iter, w: 560, h: 240 })}</div>`;
   return h;
 }
 
@@ -665,6 +704,8 @@ function renderChrome() {
   const tl = { select: 'tool_select', bus: 'tool_bus', line: 'tool_line', del: 'tool_del' };
   document.querySelectorAll('#tools button').forEach(b => { b.textContent = t(tl[b.dataset.tool]); });
   $('#btn-undo').textContent = '↶ ' + t('undo'); $('#btn-redo').textContent = '↷ ' + t('redo'); $('#btn-layout').textContent = t('layout');
+  $('#lo-hb').textContent = t('heat_bus'); $('#lo-hl').textContent = t('heat_line');
+  $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
   $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
   $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
   const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', pv: 'tab_pv' };
@@ -698,6 +739,8 @@ function init() {
   $('#btn-layout').onclick = () => { autoLayout(S.model, false); pushHistory(); recompute(); };
   $('#o-flows').onchange = e => { S.flows = e.target.checked; renderDiagram($('#diagram')); };
   $('#o-angles').onchange = e => { S.angles = e.target.checked; renderDiagram($('#diagram')); };
+  $('#o-hb').onchange = e => { S.heatBus = e.target.value; renderDiagram($('#diagram')); renderLegend(); };
+  $('#o-hl').onchange = e => { S.heatLine = e.target.value; renderDiagram($('#diagram')); renderLegend(); };
   $('#o-names').onchange = e => { S.names = e.target.checked; renderDiagram($('#diagram')); };
   $('#lam').oninput = e => { S.lam = +e.target.value; $('#lam-val').textContent = S.lam.toFixed(2); recompute(); };
   $('#lam-gen').onchange = e => { S.lamGen = e.target.checked; recompute(); };
@@ -722,6 +765,8 @@ function init() {
   const q = new URLSearchParams(location.search);
   if (q.get('lang')) { S.lang = q.get('lang') === 'fr' ? 'fr' : 'en'; renderChrome(); }
   if (q.get('tab')) S.tab = q.get('tab');
+  if (q.get('hb')) { S.heatBus = q.get('hb'); $('#o-hb').value = S.heatBus; }
+  if (q.get('hl')) { S.heatLine = q.get('hl'); $('#o-hl').value = S.heatLine; }
   if (q.get('method') && METHODS.includes(q.get('method'))) { S.method = q.get('method'); renderChrome(); }
   loadCase(q.get('case') || 'ieee14').then(() => {
     if (q.get('lam')) { S.lam = +q.get('lam'); $('#lam').value = S.lam; $('#lam-val').textContent = S.lam.toFixed(2); recompute(); }

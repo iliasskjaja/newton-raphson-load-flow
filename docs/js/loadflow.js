@@ -244,6 +244,7 @@ function solveOnce(m, kinds, qFixed, o) {
   };
   const maxabs = v => v.reduce((a, x) => Math.max(a, Math.abs(x)), 0);
   let converged = false, it = 0;
+  const extra = {};
   const method = o.method;
   if (method === 'newton') {
     for (it = 0; it <= o.maxIter; it++) {
@@ -278,9 +279,14 @@ function solveOnce(m, kinds, qFixed, o) {
       const dth = mulv(bpI, mm.dp.map((x, c) => x / vm[pvpq[c]]));
       pvpq.forEach((i, c) => { va[i] += dth[c]; });
       const m2 = mismatch(vm, va);
-      if (pq.length) { const dv = mulv(bppI, m2.dq.map((x, c) => x / vm[pq[c]])); pq.forEach((i, c) => { vm[i] += dv[c]; }); }
+      let dv = [];
+      if (pq.length) { dv = mulv(bppI, m2.dq.map((x, c) => x / vm[pq[c]])); pq.forEach((i, c) => { vm[i] += dv[c]; }); }
+      const stp = trace[trace.length - 1];
+      stp.dth = Array.from(dth); stp.dv = Array.from(dv); stp.dq2 = m2.dq;
       if (!vm.every(Number.isFinite)) throw new Error('diverged');
     }
+    trace.forEach(st => { st.pvpq = pvpq; st.pq = pq; });
+    extra.bp = bp.map(r => Array.from(r)); extra.bpp = bpp.map(r => Array.from(r));
   } else if (method === 'gauss_seidel') {
     const vr = Float64Array.from(vm, (v, i) => v * Math.cos(va[i])), vi = Float64Array.from(vm, (v, i) => v * Math.sin(va[i]));
     const cur = () => { const a = Float64Array.from(vr, (x, i) => Math.hypot(x, vi[i])); const t = Float64Array.from(vr, (x, i) => Math.atan2(vi[i], x)); return [a, t]; };
@@ -288,7 +294,7 @@ function solveOnce(m, kinds, qFixed, o) {
       const [a, t] = cur();
       const mm = mismatch(a, t), err = maxabs(mm.vec);
       history.push(err);
-      if (it < 400 || it % 10 === 0) trace.push({ iter: it, vm: Array.from(a), va: Array.from(t), err });
+      if (it < 60 || it % 10 === 0 || err < o.tol) trace.push({ iter: it, vm: Array.from(a), va: Array.from(t), err, pvpq, pq });
       if (err < o.tol) { converged = true; break; }
       if (it === o.maxIter) break;
       for (const i of pvpq) {
@@ -322,7 +328,7 @@ function solveOnce(m, kinds, qFixed, o) {
   const { P, Q } = injections(G, B, vm, va);
   const pGen = Array.from(P, (p, i) => p * base + m.buses[i].pd);
   const qGen = Array.from(Q, (q, i) => q * base + m.buses[i].qd);
-  return { vm: Array.from(vm), va: Array.from(va, a => a * 180 / Math.PI), pInj: Array.from(P, p => p * base), qInj: Array.from(Q, q => q * base), pGen, qGen, iterations: it, history, trace, method };
+  return { extra, vm: Array.from(vm), va: Array.from(va, a => a * 180 / Math.PI), pInj: Array.from(P, p => p * base), qInj: Array.from(Q, q => q * base), pGen, qGen, iterations: it, history, trace, method };
 }
 
 export function branchFlows(m, vm, vaDeg) {
