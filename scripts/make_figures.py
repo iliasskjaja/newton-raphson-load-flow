@@ -15,7 +15,7 @@ from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from newton_loadflow import solve  # noqa: E402
-from newton_loadflow.cases import three_bus_20kv  # noqa: E402
+from newton_loadflow.cases import three_bus_20kv, three_bus_20kv_qlim  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(__file__), "..", "docs", "figures")
 os.makedirs(OUT, exist_ok=True)
@@ -46,9 +46,9 @@ def scaled(factor):
     return net
 
 
-def fig_oneline():
-    net = three_bus_20kv()
-    res = solve(net)
+def fig_oneline(factor=1.0, fname="one_line_diagram.png"):
+    net = three_bus_20kv_qlim(factor)
+    res = solve(net, enforce_q_limits=True, flat_start=True)
     fl = line_flows(net, res)
     fig, ax = plt.subplots(figsize=(10, 7))
     ax.set_xlim(0, 10); ax.set_ylim(-0.8, 6.9); ax.axis("off")
@@ -83,36 +83,40 @@ def fig_oneline():
         ax.plot([x, x], [y + 0.06, y + 0.75], color="black", lw=2)
         ax.add_patch(Circle((x, y + 1.05), 0.3, fill=False, lw=2))
         ax.text(x, y + 1.05, "G", ha="center", va="center", fontsize=13, fontweight="bold")
-        ax.text(x + (-0.5 if k == 0 else 0.5), y + 1.05, "Pg = %.2f MW\nQg = %.2f Mvar" % (res.p_gen_mw[k], res.q_gen_mvar[k]),
-                ha="right" if k == 0 else "left", va="center", fontsize=10, color=GREEN)
+        lim = res.q_limited.get(net.buses[k].name)
+        ax.text(x + (-0.5 if k == 0 else 0.5), y + 1.05, "Pg = %.2f MW\nQg = %.2f Mvar" % (res.p_gen_mw[k], res.q_gen_mvar[k])
+                + ("\nGen2 at %s limit" % lim if lim else ""),
+                ha="right" if k == 0 else "left", va="center", fontsize=10, color=RED if lim else GREEN)
     x, y = pos[2]
     ax.plot([x, x], [y - 0.06, y - 0.45], color="black", lw=2)
     ax.add_patch(FancyArrowPatch((x, y - 0.45), (x, y - 0.95), arrowstyle="-|>", mutation_scale=20, color=RED, lw=2))
     ax.text(x + 0.3, y - 0.7, "Load %.0f MW + j%.0f Mvar" % (net.buses[2].p_load_mw, net.buses[2].q_load_mvar),
             fontsize=10, color=RED, va="center")
-    ax.text(5, 6.6, "3-bus 20 kV network, Newton-Raphson solution (base 100 MVA)", ha="center", fontsize=13, fontweight="bold")
-    ax.text(5, -0.6, "Total active loss %.3f MW  |  %d iterations" % (res.total_loss_mw, res.iterations),
+    ax.text(5, 6.6, "3-bus 20 kV network, Newton-Raphson solution (base 100 MVA)" + ("" if factor == 1.0 else ", load +30 %"), ha="center", fontsize=13, fontweight="bold")
+    ax.text(5, -0.6, "Total active loss %.3f MW  |  last solve: %d iterations" % (res.total_loss_mw, res.iterations),
             ha="center", fontsize=11)
-    fig.savefig(os.path.join(OUT, "one_line_diagram.png"), dpi=150, bbox_inches="tight")
+    fig.savefig(os.path.join(OUT, fname), dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
 def fig_voltage():
-    cases = [("Nominal load", 1.0, BLUE), ("Load +30 %", 1.3, RED)]
-    fig, ax = plt.subplots(figsize=(7.5, 4.8))
+    cases = [("Nominal load", three_bus_20kv_qlim(1.0), BLUE),
+             ("Load +30 %, Gen2 unlimited", three_bus_20kv_qlim(1.3), "#e59866"),
+             ("Load +30 %, Gen2 Q limits (-30/+35 Mvar)", three_bus_20kv_qlim(1.3), RED)]
+    fig, ax = plt.subplots(figsize=(8.5, 5))
     names = [b.name for b in three_bus_20kv().buses]
-    x = np.arange(3); w = 0.36
-    for n, (label, f, c) in enumerate(cases):
-        net = scaled(f)
-        res = solve(net)
-        bars = ax.bar(x + (n - 0.5) * w, res.vm, w, label="%s (loss %.2f MW)" % (label, res.total_loss_mw), color=c)
+    x = np.arange(3); w = 0.27
+    for n, (label, net, c) in enumerate(cases):
+        res = solve(net, enforce_q_limits=(n == 2), flat_start=True)
+        bars = ax.bar(x + (n - 1) * w, res.vm, w, label="%s, loss %.2f MW" % (label, res.total_loss_mw), color=c)
         for r, v in zip(bars, res.vm):
-            ax.text(r.get_x() + r.get_width() / 2, v + 0.002, "%.3f" % v, ha="center", fontsize=9)
+            ax.text(r.get_x() + r.get_width() / 2, v + 0.002, "%.3f" % v, ha="center", fontsize=8.5)
     ax.axhline(1.05, color=GREY, ls="--", lw=1.2, label="Limits 0.95 / 1.05 pu"); ax.axhline(0.95, color=GREY, ls="--", lw=1.2)
     ax.axhspan(0.95, 1.05, color="#e8f3e8", alpha=0.5, zorder=0)
-    ax.set_ylim(0.93, 1.09); ax.set_xticks(x); ax.set_xticklabels(names)
-    ax.set_ylabel("Voltage magnitude [pu]"); ax.set_title("Voltage profile: nominal load vs +30 % load")
-    ax.legend(loc="upper right", fontsize=9, framealpha=0.95); ax.grid(axis="y", alpha=0.3)
+    ax.set_ylim(0.93, 1.10); ax.set_xticks(x); ax.set_xticklabels(names)
+    ax.set_ylabel("Voltage magnitude [pu]")
+    ax.set_title("Voltage profile: JB3 falls below 0.95 pu once Gen2 reaches Qmax")
+    ax.legend(loc="upper right", fontsize=8.5, framealpha=0.95); ax.grid(axis="y", alpha=0.3)
     fig.savefig(os.path.join(OUT, "voltage_profile.png"), dpi=150, bbox_inches="tight")
     plt.close(fig)
 
@@ -145,44 +149,48 @@ def pandapower_vm(net):
         if b.kind.value == "swing":
             pp.create_ext_grid(pn, idx[i], vm_pu=b.vm, va_degree=b.va_deg)
         elif b.kind.value == "pv":
-            pp.create_gen(pn, idx[i], p_mw=b.p_gen_mw, vm_pu=b.vm)
+            pp.create_gen(pn, idx[i], p_mw=b.p_gen_mw, vm_pu=b.vm, min_q_mvar=b.q_min_mvar, max_q_mvar=b.q_max_mvar)
         if b.p_load_mw or b.q_load_mvar:
             pp.create_load(pn, idx[i], p_mw=b.p_load_mw, q_mvar=b.q_load_mvar)
     for ln in net.lines:
         z = net.z_base
         pp.create_line_from_parameters(pn, idx[ln.from_bus], idx[ln.to_bus], length_km=1.0, r_ohm_per_km=ln.r_ohm,
                                        x_ohm_per_km=ln.x_ohm, c_nf_per_km=0.0, max_i_ka=10.0)
-    pp.runpp(pn, tolerance_mva=1e-10)
+    pp.runpp(pn, tolerance_mva=1e-10, enforce_q_lims=True)
     return pn.res_bus.vm_pu.values, pn.res_bus.va_degree.values
 
 
 def fig_pandapower():
     try:
-        vm_pp, va_pp = pandapower_vm(three_bus_20kv())
+        runs = [(f, three_bus_20kv_qlim(f)) for f in (1.0, 1.3)]
+        refs = [pandapower_vm(n) for _, n in runs]
     except ImportError:
         print("pandapower not installed, skipping comparison figure")
         return
-    res = solve(three_bus_20kv())
+    ours = [solve(n, enforce_q_limits=True, flat_start=True) for _, n in runs]
     names = [b.name for b in three_bus_20kv().buses]
-    fig, axs = plt.subplots(1, 2, figsize=(10, 4.6))
-    x = np.arange(3); w = 0.36
-    axs[0].bar(x - w / 2, res.vm, w, color=BLUE, label="This solver")
-    axs[0].bar(x + w / 2, vm_pp, w, color=GREEN, label="pandapower")
-    axs[0].set_ylim(0.94, 1.04); axs[0].set_xticks(x); axs[0].set_xticklabels(names)
-    axs[0].set_ylabel("Voltage magnitude [pu]"); axs[0].set_title("Voltages"); axs[0].legend(loc="upper right"); axs[0].grid(axis="y", alpha=0.3)
-    dv = np.abs(res.vm - vm_pp); da = np.abs(res.va_deg - va_pp)
-    axs[1].bar(x - w / 2, dv, w, color=BLUE, label="|\u0394V| [pu]")
-    axs[1].bar(x + w / 2, da, w, color=RED, label="|\u0394\u03b8| [deg]")
+    fig, axs = plt.subplots(1, 2, figsize=(11, 4.8))
+    x = np.arange(3); w = 0.2
+    for k, ((f, _), r, (vp, _a)) in enumerate(zip(runs, ours, refs)):
+        lab = "nominal" if f == 1.0 else "+30 %, Qlim"
+        axs[0].bar(x + (2 * k - 1.5) * w, r.vm, w, color=[BLUE, RED][k], label="This solver, %s" % lab)
+        axs[0].bar(x + (2 * k - 0.5) * w, vp, w, color=[GREEN, "#8e6bbf"][k], label="pandapower, %s" % lab)
+    axs[0].axhline(0.95, color=GREY, ls="--", lw=1)
+    axs[0].set_ylim(0.93, 1.06); axs[0].set_xticks(x); axs[0].set_xticklabels(names)
+    axs[0].set_ylabel("Voltage magnitude [pu]"); axs[0].set_title("Voltages (dashed: 0.95 pu)")
+    axs[0].legend(loc="upper right", fontsize=7.5); axs[0].grid(axis="y", alpha=0.3)
+    for k, ((f, _), r, (vp, ap)) in enumerate(zip(runs, ours, refs)):
+        dv = np.maximum(np.abs(r.vm - vp), 1e-12); da = np.maximum(np.abs(r.va_deg - ap), 1e-12)
+        axs[1].bar(x + (2 * k - 1.5) * w, dv, w, color=[BLUE, RED][k], label="|\u0394V| pu, %s" % ("nominal" if f == 1.0 else "+30 % Qlim"))
+        axs[1].bar(x + (2 * k - 0.5) * w, da, w, color=[GREEN, "#8e6bbf"][k], label="|\u0394\u03b8| deg, %s" % ("nominal" if f == 1.0 else "+30 % Qlim"))
     axs[1].set_yscale("log"); axs[1].set_ylim(1e-12, 1e-3)
-    axs[1].set_xticks(x); axs[1].set_xticklabels(names); axs[1].set_title("Absolute difference"); axs[1].legend(); axs[1].grid(axis="y", alpha=0.3)
-    for i in range(3):
-        axs[1].text(i - w / 2, max(dv[i], 1e-12) * 1.5, "%.0e" % dv[i], ha="center", fontsize=8)
-        axs[1].text(i + w / 2, max(da[i], 1e-12) * 1.5, "%.0e" % da[i], ha="center", fontsize=8)
-    fig.suptitle("Comparison with pandapower (3-bus case)")
+    axs[1].set_xticks(x); axs[1].set_xticklabels(names); axs[1].set_title("Absolute difference (floor 1e-12)")
+    axs[1].legend(fontsize=7.5, loc="upper right"); axs[1].grid(axis="y", alpha=0.3)
+    fig.suptitle("Comparison with pandapower (enforce_q_lims=True)")
     fig.savefig(os.path.join(OUT, "pandapower_comparison.png"), dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
 if __name__ == "__main__":
-    fig_oneline(); fig_voltage(); fig_convergence(); fig_pandapower()
+    fig_oneline(); fig_oneline(1.3, "one_line_diagram_plus30.png"); fig_voltage(); fig_convergence(); fig_pandapower()
     print("figures written to", os.path.normpath(OUT))

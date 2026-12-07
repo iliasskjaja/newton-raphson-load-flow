@@ -9,13 +9,14 @@ An AC power flow solver written from scratch in Python and NumPy. It builds the 
 
 [![Live demo](docs/figures/demo_screenshot.png)](https://iliasskjaja.github.io/newton-raphson-load-flow/)
 
-**[Live demo in the browser](https://iliasskjaja.github.io/newton-raphson-load-flow/)**: move the load and generator sliders and watch the voltages, losses and iterations update.
+**[Live demo in the browser](https://iliasskjaja.github.io/newton-raphson-load-flow/)**: move the load, generator and Qmax sliders (with the +30 % button) and watch the voltages, losses and iterations update.
 
 ## Features
 
 - Swing, PV and PQ buses, pi-model lines with charging susceptance
 - Physical inputs (kV, MVA, ohm, MW, Mvar) converted to per unit internally
 - Analytic Jacobian, checked against finite differences
+- Generator reactive limits with PV to PQ switching (`enforce_q_limits=True`)
 - Per-line losses, generator P and Q, mismatch history per iteration
 - Clear errors for a missing swing bus and for non-convergence
 
@@ -59,11 +60,25 @@ Total active loss: 2.473 MW (L12 0.120, L23 1.086, L13 1.267). pandapower gives 
 
 All figures are generated from the solver by `python scripts/make_figures.py` (needs `pip install -e ".[figures]"`) and written to `docs/figures/`.
 
-### Voltage profile, nominal load and +30 % load
+### Reactive limits of Gen2 (PV to PQ switching)
+
+Gen2 has limits Qmin = -30 Mvar and Qmax = +35 Mvar (`three_bus_20kv_qlim`). With `solve(net, enforce_q_limits=True)` a PV bus that leaves its limits becomes a PQ bus with Q fixed at the violated limit, and the flow is solved again until no PV bus violates its limits.
+
+At nominal load Gen2 needs 31.8 Mvar and stays PV. With the load raised by 30 % (156 MW + j78 Mvar) Gen2 would need 52.3 Mvar, so it saturates at Qmax:
+
+| Case | V2 [pu] | V3 [pu] | Gen2 Q [Mvar] | PG1 [MW] | Loss [MW] |
+|------|---------|---------|---------------|----------|-----------|
+| Nominal | 1.0100 | 0.9680 | 31.80 | 82.47 | 2.473 |
+| +30 %, no limits | 1.0100 | 0.9526 | 52.31 | 120.47 | 4.468 |
+| +30 %, Gen2 limited to 35 Mvar | 1.0001 | 0.9463 | 35.00 (Qmax) | 120.58 | 4.581 |
+
+With the limit enforced JB3 ends at 0.946 pu, below the 0.95 pu lower bound.
+
+![One-line diagram, load +30 %, Gen2 at Qmax](docs/figures/one_line_diagram_plus30.png)
+
+### Voltage profile
 
 ![Voltage profile](docs/figures/voltage_profile.png)
-
-With the load raised by 30 % (156 MW + j78 Mvar) JB3 drops from 0.968 to 0.953 pu, still inside the 0.95 to 1.05 pu band but close to the lower limit, and the losses go from 2.47 to 4.47 MW.
 
 ### Convergence
 
@@ -75,7 +90,7 @@ From a flat start the mismatch falls from about 1 pu to below 1e-8 pu in 3 itera
 
 ![pandapower comparison](docs/figures/pandapower_comparison.png)
 
-Voltage magnitudes differ by less than 1e-10 pu and angles by less than 1e-8 degrees.
+Run with `enforce_q_lims=True`. Nominal case: voltages differ by less than 1e-10 pu and angles by less than 1e-8 degrees. +30 % case with limits: the differences are below the 1e-12 floor of the plot.
 
 ## Method
 
@@ -89,18 +104,19 @@ with J = [[dP/dtheta, dP/dV], [dQ/dtheta, dQ/dV]] built from the matrix derivati
 
 ## Tests
 
-16 tests, run in CI on Python 3.10 and 3.12:
+20 tests, run in CI on Python 3.10 and 3.12:
 
 - reference values for the 3-bus case (V3 = 0.968 pu, loss 2.47 MW)
 - active power balance: generation minus load equals total line loss
 - Jacobian against central finite differences
 - flat start and warm start reach the same solution
 - 8 random meshed networks (5 to 9 buses, with line charging and PV buses) against pandapower
+- Gen2 reactive limit: reference values at +30 % load (V3 = 0.9463 pu, Qg2 = 35 Mvar, loss 4.581 MW) and comparison with pandapower `enforce_q_lims`
 - error handling for divergence and a missing swing bus
 
 ## Limits
 
-Generator reactive limits and transformers with taps are not modelled. Dense linear algebra, so it targets networks up to a few hundred buses.
+Transformers with taps are not modelled. A bus switched from PV to PQ is not switched back. Dense linear algebra, so it targets networks up to a few hundred buses.
 
 ## License
 

@@ -1,8 +1,8 @@
 """Newton-Raphson solver in polar coordinates with an analytic Jacobian."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import List
+from dataclasses import dataclass, field
+from typing import Dict, List
 
 import numpy as np
 
@@ -26,6 +26,7 @@ class LoadFlowResult:
     iterations: int
     mismatch_history: List[float]
     converged: bool = True
+    q_limited: Dict[str, str] = field(default_factory=dict)  # bus name -> 'Qmax' or 'Qmin' when a PV bus was switched to PQ
 
 
 def _power_injections(y: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -49,15 +50,10 @@ def jacobian(y: np.ndarray, vm: np.ndarray, va: np.ndarray, pvpq: np.ndarray, pq
     return np.block([[j11, j12], [j21, j22]])
 
 
-def solve(net: Network, tol: float = 1e-8, max_iter: int = 30, flat_start: bool = False) -> LoadFlowResult:
-    """Solve the AC power flow of ``net``.
-
-    Convergence is declared when the largest power mismatch is below ``tol`` pu.
-    """
-    net.validate()
+def _solve_once(net: Network, kinds: List[BusType], q_fixed: Dict[int, float], tol: float, max_iter: int,
+                flat_start: bool) -> LoadFlowResult:
     n = len(net.buses)
     y = net.ybus()
-    kinds = [b.kind for b in net.buses]
     pv = np.array([i for i, k in enumerate(kinds) if k is BusType.PV], dtype=int)
     pq = np.array([i for i, k in enumerate(kinds) if k is BusType.PQ], dtype=int)
     pvpq = np.concatenate([pv, pq]).astype(int)
@@ -70,6 +66,8 @@ def solve(net: Network, tol: float = 1e-8, max_iter: int = 30, flat_start: bool 
 
     p_spec = net.p_spec_pu()
     q_spec = net.q_spec_pu()
+    for i, q in q_fixed.items():  # PV buses switched to PQ at a reactive limit
+        q_spec[i] = (q - net.buses[i].q_load_mvar) / net.base_mva
 
     history: List[float] = []
     converged = False
@@ -120,3 +118,37 @@ def solve(net: Network, tol: float = 1e-8, max_iter: int = 30, flat_start: bool 
         p_gen_mw=p_gen, q_gen_mvar=q_gen, line_loss_mw=losses_arr,
         total_loss_mw=float(losses_arr.sum()), iterations=it, mismatch_history=history,
     )
+
+
+def solve(net: Network, tol: float = 1e-8, max_iter: int = 30, flat_start: bool = False,
+          enforce_q_limits: bool = False, max_outer: int = 20) -> LoadFlowResult:
+    """Solve the AC power flow of ``net``.
+
+    Convergence is declared when the largest power mismatch is below ``tol`` pu.
+
+    With ``enforce_q_limits=True`` a PV bus whose reactive generation leaves
+    [q_min_mvar, q_max_mvar] is switched to PQ with Q fixed at the violated limit
+    and the flow is solved again, until no PV bus violates its limits.
+    """
+    net.validate()
+    kinds = [b.kind for b in net.buses]
+    q_fixed: Dict[int, float] = {}
+    limited: Dict[str, str] = {}
+    res = _solve_once(net, kinds, q_fixed, tol, max_iter, flat_start)
+    if not enforce_q_limits:
+        return res
+    for _ in range(max_outer):
+        changed = False
+        for i, b in enumerate(net.buses):
+            if kinds[i] is not BusType.PV:
+                continue
+            q = res.q_gen_mvar[i]
+            if b.q_max_mvar is not None and q > b.q_max_mvar + 1e-9:
+                kinds[i], q_fixed[i], limited[b.name], changed = BusType.PQ, b.q_max_mvar, "Qmax", True
+            elif b.q_min_mvar is not None and q < b.q_min_mvar - 1e-9:
+                kinds[i], q_fixed[i], limited[b.name], changed = BusType.PQ, b.q_min_mvar, "Qmin", True
+        if not changed:
+            res.q_limited = dict(limited)
+            return res
+        res = _solve_once(net, kinds, q_fixed, tol, max_iter, flat_start)
+    raise ConvergenceError("reactive limit switching did not settle")

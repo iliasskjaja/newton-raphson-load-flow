@@ -15,6 +15,9 @@ svg{width:100%;background:#fafafa;border:1px solid #ddd}.bad{color:#c0392b;font-
 <label>Load Q at JB3: <b id="vq"></b> Mvar</label><input id="q" type="range" min="0" max="120" step="1" value="60">
 <label>P generation at JB2: <b id="vg"></b> MW</label><input id="g" type="range" min="0" max="120" step="1" value="40">
 <label>V set-point JB2: <b id="vv"></b> pu</label><input id="v" type="range" min="0.98" max="1.05" step="0.005" value="1.01">
+<label>Gen2 reactive limits: Qmax <b id="vqx"></b> Mvar</label><input id="qx" type="range" min="10" max="80" step="1" value="35">
+<label><input id="en" type="checkbox" checked> Enforce Gen2 Q limits (Qmin -30 Mvar)</label>
+<p><button id="b30" type="button">Load +30 % (156 MW + j78 Mvar)</button> <button id="b0" type="button">Reset</button></p>
 <p id="st"></p></div>
 <div style="flex:2;min-width:300px"><svg id="sv" viewBox="0 0 500 320"></svg></div></div>
 <h3>Results</h3><table id="t"></table>
@@ -23,38 +26,48 @@ svg{width:100%;background:#fafafa;border:1px solid #ddd}.bad{color:#c0392b;font-
 const SB=100,ZB=400/SB,Z=[[0,1,0.08,0.32],[1,2,0.08,0.32],[0,2,0.12,0.48]];
 function solveLin(A,b){const n=b.length;A=A.map((r,i)=>[...r,b[i]]);for(let i=0;i<n;i++){let m=i;for(let k=i+1;k<n;k++)if(Math.abs(A[k][i])>Math.abs(A[m][i]))m=k;[A[i],A[m]]=[A[m],A[i]];for(let k=i+1;k<n;k++){const f=A[k][i]/A[i][i];for(let j=i;j<=n;j++)A[k][j]-=f*A[i][j]}}
 const x=Array(n).fill(0);for(let i=n-1;i>=0;i--){let s=A[i][n];for(let j=i+1;j<n;j++)s-=A[i][j]*x[j];x[i]=s/A[i][i]}return x}
-function run(pl,ql,pg,v2){
+function inner(G,B,pl,ql,pg,v2,qfix){
+ let V=[1.02,v2,1],T=[0,0,0];const pv2=qfix===null;
+ const Ps=[0,pg/SB,-pl/SB],Qs=[0,pv2?0:qfix/SB,-ql/SB];
+ const vb=pv2?[2]:[1,2],ab=[1,2],n=ab.length+vb.length;
+ function inj(){const P=[0,0,0],Q=[0,0,0];for(let i=0;i<3;i++)for(let k=0;k<3;k++){const t=T[i]-T[k];P[i]+=V[i]*V[k]*(G[i][k]*Math.cos(t)+B[i][k]*Math.sin(t));Q[i]+=V[i]*V[k]*(G[i][k]*Math.sin(t)-B[i][k]*Math.cos(t))}return[P,Q]}
+ const hist=[];let ok=false;
+ for(let it=0;it<30;it++){const[P,Q]=inj();
+  const f=[...ab.map(i=>Ps[i]-P[i]),...vb.map(i=>Qs[i]-Q[i])];const e=Math.max(...f.map(Math.abs));hist.push(e);if(e<1e-8){ok=true;break}
+  const el=(i,k,kind)=>{const t=T[i]-T[k],g=G[i][k],b=B[i][k];
+   if(i==k)return kind=='H'?-Q[i]-B[i][i]*V[i]*V[i]:kind=='N'?P[i]/V[i]+G[i][i]*V[i]:kind=='M'?P[i]-G[i][i]*V[i]*V[i]:Q[i]/V[i]-B[i][i]*V[i];
+   return kind=='H'?V[i]*V[k]*(g*Math.sin(t)-b*Math.cos(t)):kind=='N'?V[i]*(g*Math.cos(t)+b*Math.sin(t)):kind=='M'?-V[i]*V[k]*(g*Math.cos(t)+b*Math.sin(t)):V[i]*(g*Math.sin(t)-b*Math.cos(t))};
+  const J=[];
+  ab.forEach(i=>J.push([...ab.map(k=>el(i,k,'H')),...vb.map(k=>el(i,k,'N'))]));
+  vb.forEach(i=>J.push([...ab.map(k=>el(i,k,'M')),...vb.map(k=>el(i,k,'L'))]));
+  const dx=solveLin(J,f);ab.forEach((i,a)=>T[i]+=dx[a]);vb.forEach((i,a)=>V[i]+=dx[ab.length+a])}
+ const[P,Q]=inj();return{V,T,P,Q,ok,hist}}
+function run(pl,ql,pg,v2,enf,qmax,qmin){
  const G=[[0,0,0],[0,0,0],[0,0,0]],B=[[0,0,0],[0,0,0],[0,0,0]];
  for(const[i,j,r,x]of Z){const zr=r/ZB,zx=x/ZB,m=zr*zr+zx*zx,gg=zr/m,bb=-zx/m;
   G[i][i]+=gg;G[j][j]+=gg;B[i][i]+=bb;B[j][j]+=bb;G[i][j]-=gg;G[j][i]-=gg;B[i][j]-=bb;B[j][i]-=bb}
- let V=[1.02,v2,1],T=[0,0,0];const Ps=[0,(pg)/SB,-pl/SB],Qs=[0,0,-ql/SB];
- function inj(){const P=[0,0,0],Q=[0,0,0];for(let i=0;i<3;i++)for(let k=0;k<3;k++){const t=T[i]-T[k];P[i]+=V[i]*V[k]*(G[i][k]*Math.cos(t)+B[i][k]*Math.sin(t));Q[i]+=V[i]*V[k]*(G[i][k]*Math.sin(t)-B[i][k]*Math.cos(t))}return[P,Q]}
- const hist=[];let ok=false;
- for(let it=0;it<30;it++){const[P,Q]=inj();const f=[Ps[1]-P[1],Ps[2]-P[2],Qs[2]-Q[2]];const e=Math.max(...f.map(Math.abs));hist.push(e);if(e<1e-8){ok=true;break}
-  const J=[[0,0,0],[0,0,0],[0,0,0]],idx=[1,2];
-  idx.forEach((i,a)=>{idx.forEach((k,b)=>{const t=T[i]-T[k];
-   J[a][b]= i==k? -Q[i]-B[i][i]*V[i]*V[i] : V[i]*V[k]*(G[i][k]*Math.sin(t)-B[i][k]*Math.cos(t));});
-   J[a][2]= i==2? P[i]/V[i]+G[i][i]*V[i] : V[i]*(G[i][2]*Math.cos(T[i]-T[2])+B[i][2]*Math.sin(T[i]-T[2]));});
-  // Q row for bus 3
-  const i=2;[1,2].forEach((k,b)=>{const t=T[i]-T[k];J[2][b]= k==i? P[i]-G[i][i]*V[i]*V[i] : -V[i]*V[k]*(G[i][k]*Math.cos(t)+B[i][k]*Math.sin(t));});
-  J[2][2]=Q[i]/V[i]-B[i][i]*V[i];
-  const dx=solveLin(J,f);T[1]+=dx[0];T[2]+=dx[1];V[2]+=dx[2]}
- const[P,Q]=inj();
- const loss=Z.map(([i,j,r,x])=>{const zr=r/ZB,zx=x/ZB,m=zr*zr+zx*zx;const vi=[V[i]*Math.cos(T[i]),V[i]*Math.sin(T[i])],vj=[V[j]*Math.cos(T[j]),V[j]*Math.sin(T[j])];const dr=vi[0]-vj[0],di=vi[1]-vj[1];return (dr*dr+di*di)*zr/m*SB});
- return{V,T,P,Q,ok,hist,loss,pl,ql}}
+ let r=inner(G,B,pl,ql,pg,v2,null),lim=null;
+ if(enf&&r.ok){const q=r.Q[1]*SB;
+  if(q>qmax+1e-9){lim='Qmax';r=inner(G,B,pl,ql,pg,v2,qmax)}
+  else if(q<qmin-1e-9){lim='Qmin';r=inner(G,B,pl,ql,pg,v2,qmin)}}
+ const V=r.V,T=r.T;
+ r.loss=Z.map(([i,j,rr,x])=>{const zr=rr/ZB,zx=x/ZB,m=zr*zr+zx*zx;const vi=[V[i]*Math.cos(T[i]),V[i]*Math.sin(T[i])],vj=[V[j]*Math.cos(T[j]),V[j]*Math.sin(T[j])];const dr=vi[0]-vj[0],di=vi[1]-vj[1];return (dr*dr+di*di)*zr/m*SB});
+ r.lim=lim;r.qg=[r.Q[0]*SB,r.Q[1]*SB];return r}
 function draw(){
  const pl=+p.value,ql=+q.value,pg=+g.value,v2=+v.value;vp.textContent=pl;vq.textContent=ql;vg.textContent=pg;vv.textContent=v2.toFixed(3);
- const r=run(pl,ql,pg,v2);
+ const enf=en.checked,qmax=+qx.value;vqx.textContent=qmax;const r=run(pl,ql,pg,v2,enf,qmax,-30);
  if(!r.ok){st.innerHTML='<span class="bad">No convergence for this operating point.</span>'}
- else{const lo=r.V[2]<0.95;st.innerHTML=(lo?'<span class="bad">JB3 voltage below 0.95 pu</span>':'<span class="ok">All voltages within 0.95 to 1.05 pu</span>')+' &middot; '+(r.hist.length-1)+' iterations'}
- const nm=['JB1','JB2','JB3'];let h='<tr><th>Bus</th><th>V [pu]</th><th>Angle [deg]</th><th>P inj [MW]</th><th>Q inj [Mvar]</th></tr>';
- for(let i=0;i<3;i++)h+=`<tr><td>${nm[i]}</td><td>${r.V[i].toFixed(4)}</td><td>${(r.T[i]*180/Math.PI).toFixed(3)}</td><td>${(r.P[i]*SB).toFixed(2)}</td><td>${(r.Q[i]*SB).toFixed(2)}</td></tr>`;
- h+=`<tr><td colspan=5>Total loss: <b>${r.loss.reduce((a,b)=>a+b,0).toFixed(3)} MW</b> (L12 ${r.loss[0].toFixed(3)}, L23 ${r.loss[1].toFixed(3)}, L13 ${r.loss[2].toFixed(3)})</td></tr>`;t.innerHTML=h;
+ else{const lo=r.V[2]<0.95;st.innerHTML=(r.lim?'<span class="bad">Gen2 at its '+r.lim+' limit ('+r.qg[1].toFixed(1)+' Mvar), bus switched PV to PQ</span><br>':'')+(lo?'<span class="bad">JB3 voltage below 0.95 pu (not compliant)</span>':'<span class="ok">All voltages within 0.95 to 1.05 pu</span>')+' &middot; '+(r.hist.length-1)+' iterations'}
+ const nm=['JB1','JB2','JB3'];let h='<tr><th>Bus</th><th>V [pu]</th><th>Angle [deg]</th><th>P inj [MW]</th><th>Q inj [Mvar]</th><th>Q gen [Mvar]</th></tr>';
+ for(let i=0;i<3;i++)h+=`<tr><td>${nm[i]}</td><td>${r.V[i].toFixed(4)}</td><td>${(r.T[i]*180/Math.PI).toFixed(3)}</td><td>${(r.P[i]*SB).toFixed(2)}</td><td>${(r.Q[i]*SB).toFixed(2)}</td><td>${i<2?(r.Q[i]*SB).toFixed(2):'-'}</td></tr>`;
+ h+=`<tr><td colspan=6>Total loss: <b>${r.loss.reduce((a,b)=>a+b,0).toFixed(3)} MW</b> (L12 ${r.loss[0].toFixed(3)}, L23 ${r.loss[1].toFixed(3)}, L13 ${r.loss[2].toFixed(3)})</td></tr>`;t.innerHTML=h;
  document.getElementById('h').textContent=r.hist.map(e=>e.toExponential(1)).join('  \u2192  ');
- const pos=[[110,70],[390,70],[250,250]];let s='';
+ if(r.lim)document.getElementById("sv");const pos=[[110,70],[390,70],[250,250]];let s='';
  Z.forEach(([i,j])=>s+=`<line x1="${pos[i][0]}" y1="${pos[i][1]}" x2="${pos[j][0]}" y2="${pos[j][1]}" stroke="#222" stroke-width="3"/>`);
  pos.forEach(([x,y],i)=>{const bad=r.V[i]<0.95||r.V[i]>1.05;s+=`<rect x="${x-45}" y="${y-6}" width="90" height="12" fill="#000"/><text x="${i==2?x-70:x}" y="${i==2?y+5:y-14}" text-anchor="middle" font-size="14" font-weight="bold">${nm[i]}</text><text x="${x}" y="${y+26}" text-anchor="middle" font-size="12" fill="${bad?'#c0392b':'#1f5fa8'}">${r.V[i].toFixed(3)} pu, ${(r.T[i]*180/Math.PI).toFixed(2)}\u00b0</text>`});
+ if(r.lim)s+=`<text x="${pos[1][0]}" y="${pos[1][1]-34}" text-anchor="middle" font-size="12" fill="#c0392b" font-weight="bold">Gen2 at ${r.lim} limit</text>`;
  s+=`<text x="250" y="305" text-anchor="middle" font-size="12" fill="#c0392b">Load ${pl} MW + j${ql} Mvar at JB3</text>`;
  sv.innerHTML=s}
-['p','q','g','v'].forEach(id=>document.getElementById(id).addEventListener('input',draw));draw();
+document.getElementById('b30').onclick=()=>{p.value=156;q.value=78;draw()};document.getElementById('b0').onclick=()=>{p.value=120;q.value=60;g.value=40;v.value=1.01;qx.value=35;en.checked=true;draw()};
+['p','q','g','v','qx','en'].forEach(id=>document.getElementById(id).addEventListener('input',draw));draw();if(location.hash==='#plus30')document.getElementById('b30').click();
 </script></body></html>

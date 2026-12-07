@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 import numpy as np
 
@@ -24,6 +24,8 @@ class Bus:
     p_load_mw: float = 0.0
     q_load_mvar: float = 0.0
     q_gen_mvar: float = 0.0  # fixed reactive generation (PQ buses only)
+    q_min_mvar: Optional[float] = None  # reactive limits of a PV generator
+    q_max_mvar: Optional[float] = None
 
 
 @dataclass

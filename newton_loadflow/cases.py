@@ -12,3 +12,15 @@ def three_bus_20kv() -> Network:
     net.add_line(Line(1, 2, 0.08, 0.32))
     net.add_line(Line(0, 2, 0.12, 0.48))
     return net
+
+
+def three_bus_20kv_qlim(load_factor: float = 1.0) -> Network:
+    """Same network with reactive limits on the JB2 generator (-30 / +35 Mvar).
+
+    ``load_factor`` scales the JB3 load (1.3 is the +30 % case).
+    """
+    net = three_bus_20kv()
+    net.buses[1].q_min_mvar, net.buses[1].q_max_mvar = -30.0, 35.0
+    net.buses[2].p_load_mw *= load_factor
+    net.buses[2].q_load_mvar *= load_factor
+    return net
