@@ -1,42 +1,96 @@
-# Newton-Raphson Load Flow
+# Newton-Raphson Load Flow Studio
 
 [![CI](https://github.com/iliasskjaja/newton-raphson-load-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/iliasskjaja/newton-raphson-load-flow/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-An AC power flow solver written from scratch in Python and NumPy. It builds the bus admittance matrix, forms the power mismatch, assembles the analytic Jacobian in polar coordinates and iterates Newton-Raphson until the mismatch is below tolerance. Results are cross-checked against [pandapower](https://www.pandapower.org/) in the test suite.
+An AC power flow tool written from scratch: a Python / NumPy package and an interactive browser app that run the same algorithms. Edit a network on the one-line diagram, solve it live, compare three methods, run an N-1 study, trace a PV curve and follow every Newton-Raphson iteration (Ybus, mismatch, Jacobian, update).
 
-![One-line diagram of the 3-bus network with voltages, angles, flows and losses](docs/figures/one_line_diagram.png)
+**[Open the live app](https://iliasskjaja.github.io/newton-raphson-load-flow/)** (English and French)
 
-[![Live demo](docs/figures/demo_screenshot.png)](https://iliasskjaja.github.io/newton-raphson-load-flow/)
+[![IEEE 14-bus in the app](docs/figures/studio_ieee14.png)](https://iliasskjaja.github.io/newton-raphson-load-flow/)
 
-**[Live demo in the browser](https://iliasskjaja.github.io/newton-raphson-load-flow/)**: move the load, generator and Qmax sliders (with the +30 % button) and watch the voltages, losses and iterations update.
+## What it does
 
-## Features
+| | |
+|---|---|
+| **Network editor** | Add and delete buses and lines, drag buses, set swing / PV / PQ, loads, generation, voltage set points, Q limits, shunts, line R / X / B, transformer tap ratio and phase shift, ratings, line in or out of service. Undo and redo. The solution updates while you type. |
+| **Cases** | 3-bus 20 kV (the TP network), IEEE 14-bus and IEEE 30-bus from the MATPOWER distribution (taps, shunts, several generators). Import your own JSON case or MATPOWER `.m` file. |
+| **Methods** | Newton-Raphson (polar, analytic Jacobian), fast decoupled (XB) and Gauss-Seidel, with Q-limit switching (PV to PQ) for all three. A comparison tab shows iterations, time and a convergence plot. |
+| **Step by step** | Ybus as a matrix, the state at each iteration, the mismatch bars, the Jacobian heat map, the correction vector and the convergence plot. Scrub or play the iterations; the diagram shows the intermediate voltages and flows. |
+| **Studies** | N-1 on every line and every non-swing generator (voltage limits, ratings, islanding, no solution). Loading margin and PV curve by stepping all loads up until the flow stops converging. A load multiplier slider on the diagram. |
+| **Output** | Voltage heat on the buses, loading heat and animated direction of the flows on the lines. Export the case (JSON), the results (CSV), the diagram (PNG) and a printable report (PDF through the print dialog). |
 
-- Swing, PV and PQ buses, pi-model lines with charging susceptance
-- Physical inputs (kV, MVA, ohm, MW, Mvar) converted to per unit internally
-- Analytic Jacobian, checked against finite differences
-- Generator reactive limits with PV to PQ switching (`enforce_q_limits=True`)
-- Per-line losses, generator P and Q, mismatch history per iteration
-- Clear errors for a missing swing bus and for non-convergence
+| Step by step | N-1 |
+|---|---|
+| ![Step by step](docs/figures/studio_step.png) | ![N-1](docs/figures/studio_n1.png) |
 
-## Quick start
+| IEEE 30-bus | Methods |
+|---|---|
+| ![IEEE 30](docs/figures/studio_ieee30.png) | ![Methods](docs/figures/studio_methods.png) |
+
+## How the results are checked
+
+- Python solver against [pandapower](https://www.pandapower.org/): the 3-bus case, 8 random meshed networks, pandapower's own IEEE 14 and IEEE 30 cases (voltages to 1e-6 pu, angles to 1e-4 degree), and a modified IEEE 14 with an edited tap ratio, a phase shifter, an added capacitor and extra load.
+- IEEE 14 total active loss 13.393 MW, the published MATPOWER figure.
+- Fast decoupled and Gauss-Seidel agree with Newton-Raphson on all three cases.
+- Analytic Jacobian against finite differences, power balance, N-1 voltages against pandapower, islanding detection, generator outage, loading margin (non-convergence just above it).
+- The browser engine (`docs/js/loadflow.js`) is tested in Node against results written by the Python solver (`tests/reference.json`): voltages, angles, iteration counts (flat start and stored start), line flows, Q limits, N-1 tables and loading margins for the three cases.
 
 ```bash
 pip install -e ".[test]"
-python examples/three_bus.py
-pytest
+pytest                          # Python package, against pandapower
+node --test tests/engine.test.mjs   # browser engine, against the Python results
+```
+
+## Python package
+
+```bash
+pip install -e ".[test]"
+python -m newton_loadflow ieee14 --method fast_decoupled --n1 --margin
 ```
 
 ```python
-from newton_loadflow import solve
-from newton_loadflow.cases import three_bus_20kv
+from newton_loadflow import load_case, solve, n_minus_1, loading_margin
 
-res = solve(three_bus_20kv())
-print(res.vm, res.total_loss_mw)
+net = load_case("ieee14")                    # or "ieee30", "three_bus", or a path to a JSON case
+res = solve(net, method="newton", flat_start=True, enforce_q_limits=True)
+print(res.iterations, res.total_loss_mw, res.vm)
+print(res.branch_p_from_mw, res.branch_s_mva)  # line flows
+
+for c in n_minus_1(net):
+    print(c.element, c.status, c.vm_min)
+
+print(loading_margin(net).max_lambda)
 ```
 
-## Example: 3-bus 20 kV network (100 MVA base)
+Networks can also be built by hand with `Network`, `Bus` and `Line` (physical units, per unit conversion inside), or from a dict with `Network.from_dict`. The JSON case format is shared with the web app, see `docs/cases/`.
+
+## Method
+
+Unknowns are the angles at PV and PQ buses and the magnitudes at PQ buses. With S = V conj(Y V), each Newton-Raphson iteration solves
+
+```
+J * [dtheta; dV] = [P_spec - P(V); Q_spec - Q(V)]
+```
+
+with J = [[dP/dtheta, dP/dV], [dQ/dtheta, dQ/dV]]. Branches use the MATPOWER pi model with tap ratio and phase shift, buses can carry a shunt G + jB. The fast decoupled method (XB) iterates with two constant matrices B' (series reactance only) and B'' (-Im Ybus). Gauss-Seidel updates each bus voltage in turn and re-imposes the voltage magnitude on PV buses. Near the solution the Newton-Raphson mismatch drops roughly quadratically (IEEE 14 from a flat start: 4 iterations to 1e-8 pu).
+
+N-1 removes one line or one non-swing generator at a time. Voltage limits are checked on buses whose voltage is not held by a generator; buses that already violate the limits in the intact network are not reported again. Ratings are checked only where the case data gives one. The loading margin scales all loads (and PV generator output) in steps of 0.05, then bisects to 0.001 around the first value that no longer converges. It does not trace the lower branch of the PV curve.
+
+## Data
+
+IEEE 14-bus and 30-bus data come from the [MATPOWER](https://github.com/MATPOWER/matpower) distribution (BSD license), which converted them from the IEEE Common Data Format archive of the University of Washington (https://labs.ece.uw.edu/pstca/). `scripts/import_matpower.py` converts a `.m` case to the JSON format. The diagram positions of the IEEE cases are generated by a graph layout, drag the buses to your liking. The IEEE 14 case has no line ratings; the IEEE 30 case has some, and its line 6-8 is above its rating in the base solution.
+
+## Repository layout
+
+```
+newton_loadflow/   Python package (network model, solver, analysis, command line)
+docs/              the web app (GitHub Pages): index.html, js/loadflow.js (engine), js/app.js (interface), cases/
+tests/             pytest suite and Node tests for the browser engine
+scripts/           figure generation, MATPOWER import, reference results, screenshots
+```
+
+## The 3-bus 20 kV example (100 MVA base)
 
 | Bus | Type | Data |
 |-----|------|------|
@@ -92,31 +146,9 @@ From a flat start the mismatch falls from about 1 pu to below 1e-8 pu in 3 itera
 
 Run with `enforce_q_lims=True`. Nominal case: voltages differ by less than 1e-10 pu and angles by less than 1e-8 degrees. +30 % case with limits: the differences are below the 1e-12 floor of the plot.
 
-## Method
-
-Unknowns are the angles at PV and PQ buses and the magnitudes at PQ buses. With S = V conj(Y V), each iteration solves
-
-```
-J * [dtheta; dV] = [P_spec - P(V); Q_spec - Q(V)]
-```
-
-with J = [[dP/dtheta, dP/dV], [dQ/dtheta, dQ/dV]] built from the matrix derivatives of S. The mismatch drops roughly quadratically near the solution, which the tests check.
-
-## Tests
-
-20 tests, run in CI on Python 3.10 and 3.12:
-
-- reference values for the 3-bus case (V3 = 0.968 pu, loss 2.47 MW)
-- active power balance: generation minus load equals total line loss
-- Jacobian against central finite differences
-- flat start and warm start reach the same solution
-- 8 random meshed networks (5 to 9 buses, with line charging and PV buses) against pandapower
-- Gen2 reactive limit: reference values at +30 % load (V3 = 0.9463 pu, Qg2 = 35 Mvar, loss 4.581 MW) and comparison with pandapower `enforce_q_lims`
-- error handling for divergence and a missing swing bus
-
 ## Limits
 
-Transformers with taps are not modelled. A bus switched from PV to PQ is not switched back. Dense linear algebra, so it targets networks up to a few hundred buses.
+A bus switched from PV to PQ is not switched back. One generator per bus (several generators at the same bus are summed on import). Balanced three-phase positive-sequence model only. Dense linear algebra, so it is meant for networks up to a few hundred buses.
 
 ## License
 

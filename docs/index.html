@@ -1,73 +1,76 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Newton-Raphson load flow, live demo</title>
-<style>
-body{font-family:system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#222}
-.row{display:flex;gap:24px;flex-wrap:wrap}.ctl{flex:1;min-width:260px}
-label{display:block;margin:10px 0 2px;font-size:14px}input[type=range]{width:100%}
-table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #ccc;padding:4px 8px;text-align:right}th:first-child,td:first-child{text-align:left}
-svg{width:100%;background:#fafafa;border:1px solid #ddd}.bad{color:#c0392b;font-weight:600}.ok{color:#2e8b57}
-</style></head><body>
-<h1>Newton-Raphson load flow</h1>
-<p>The same 3-bus 20 kV case as the Python package, solved in your browser with the same method (polar coordinates, analytic Jacobian). Change the load or the generator set-points.</p>
-<div class="row"><div class="ctl">
-<label>Load P at JB3: <b id="vp"></b> MW</label><input id="p" type="range" min="20" max="220" step="1" value="120">
-<label>Load Q at JB3: <b id="vq"></b> Mvar</label><input id="q" type="range" min="0" max="120" step="1" value="60">
-<label>P generation at JB2: <b id="vg"></b> MW</label><input id="g" type="range" min="0" max="120" step="1" value="40">
-<label>V set-point JB2: <b id="vv"></b> pu</label><input id="v" type="range" min="0.98" max="1.05" step="0.005" value="1.01">
-<label>Gen2 reactive limits: Qmax <b id="vqx"></b> Mvar</label><input id="qx" type="range" min="10" max="80" step="1" value="35">
-<label><input id="en" type="checkbox" checked> Enforce Gen2 Q limits (Qmin -30 Mvar)</label>
-<p><button id="b30" type="button">Load +30 % (156 MW + j78 Mvar)</button> <button id="b0" type="button">Reset</button></p>
-<p id="st"></p></div>
-<div style="flex:2;min-width:300px"><svg id="sv" viewBox="0 0 500 320"></svg></div></div>
-<h3>Results</h3><table id="t"></table>
-<h3>Mismatch per iteration</h3><p id="h"></p>
-<script>
-const SB=100,ZB=400/SB,Z=[[0,1,0.08,0.32],[1,2,0.08,0.32],[0,2,0.12,0.48]];
-function solveLin(A,b){const n=b.length;A=A.map((r,i)=>[...r,b[i]]);for(let i=0;i<n;i++){let m=i;for(let k=i+1;k<n;k++)if(Math.abs(A[k][i])>Math.abs(A[m][i]))m=k;[A[i],A[m]]=[A[m],A[i]];for(let k=i+1;k<n;k++){const f=A[k][i]/A[i][i];for(let j=i;j<=n;j++)A[k][j]-=f*A[i][j]}}
-const x=Array(n).fill(0);for(let i=n-1;i>=0;i--){let s=A[i][n];for(let j=i+1;j<n;j++)s-=A[i][j]*x[j];x[i]=s/A[i][i]}return x}
-function inner(G,B,pl,ql,pg,v2,qfix){
- let V=[1.02,v2,1],T=[0,0,0];const pv2=qfix===null;
- const Ps=[0,pg/SB,-pl/SB],Qs=[0,pv2?0:qfix/SB,-ql/SB];
- const vb=pv2?[2]:[1,2],ab=[1,2],n=ab.length+vb.length;
- function inj(){const P=[0,0,0],Q=[0,0,0];for(let i=0;i<3;i++)for(let k=0;k<3;k++){const t=T[i]-T[k];P[i]+=V[i]*V[k]*(G[i][k]*Math.cos(t)+B[i][k]*Math.sin(t));Q[i]+=V[i]*V[k]*(G[i][k]*Math.sin(t)-B[i][k]*Math.cos(t))}return[P,Q]}
- const hist=[];let ok=false;
- for(let it=0;it<30;it++){const[P,Q]=inj();
-  const f=[...ab.map(i=>Ps[i]-P[i]),...vb.map(i=>Qs[i]-Q[i])];const e=Math.max(...f.map(Math.abs));hist.push(e);if(e<1e-8){ok=true;break}
-  const el=(i,k,kind)=>{const t=T[i]-T[k],g=G[i][k],b=B[i][k];
-   if(i==k)return kind=='H'?-Q[i]-B[i][i]*V[i]*V[i]:kind=='N'?P[i]/V[i]+G[i][i]*V[i]:kind=='M'?P[i]-G[i][i]*V[i]*V[i]:Q[i]/V[i]-B[i][i]*V[i];
-   return kind=='H'?V[i]*V[k]*(g*Math.sin(t)-b*Math.cos(t)):kind=='N'?V[i]*(g*Math.cos(t)+b*Math.sin(t)):kind=='M'?-V[i]*V[k]*(g*Math.cos(t)+b*Math.sin(t)):V[i]*(g*Math.sin(t)-b*Math.cos(t))};
-  const J=[];
-  ab.forEach(i=>J.push([...ab.map(k=>el(i,k,'H')),...vb.map(k=>el(i,k,'N'))]));
-  vb.forEach(i=>J.push([...ab.map(k=>el(i,k,'M')),...vb.map(k=>el(i,k,'L'))]));
-  const dx=solveLin(J,f);ab.forEach((i,a)=>T[i]+=dx[a]);vb.forEach((i,a)=>V[i]+=dx[ab.length+a])}
- const[P,Q]=inj();return{V,T,P,Q,ok,hist}}
-function run(pl,ql,pg,v2,enf,qmax,qmin){
- const G=[[0,0,0],[0,0,0],[0,0,0]],B=[[0,0,0],[0,0,0],[0,0,0]];
- for(const[i,j,r,x]of Z){const zr=r/ZB,zx=x/ZB,m=zr*zr+zx*zx,gg=zr/m,bb=-zx/m;
-  G[i][i]+=gg;G[j][j]+=gg;B[i][i]+=bb;B[j][j]+=bb;G[i][j]-=gg;G[j][i]-=gg;B[i][j]-=bb;B[j][i]-=bb}
- let r=inner(G,B,pl,ql,pg,v2,null),lim=null;
- if(enf&&r.ok){const q=r.Q[1]*SB;
-  if(q>qmax+1e-9){lim='Qmax';r=inner(G,B,pl,ql,pg,v2,qmax)}
-  else if(q<qmin-1e-9){lim='Qmin';r=inner(G,B,pl,ql,pg,v2,qmin)}}
- const V=r.V,T=r.T;
- r.loss=Z.map(([i,j,rr,x])=>{const zr=rr/ZB,zx=x/ZB,m=zr*zr+zx*zx;const vi=[V[i]*Math.cos(T[i]),V[i]*Math.sin(T[i])],vj=[V[j]*Math.cos(T[j]),V[j]*Math.sin(T[j])];const dr=vi[0]-vj[0],di=vi[1]-vj[1];return (dr*dr+di*di)*zr/m*SB});
- r.lim=lim;r.qg=[r.Q[0]*SB,r.Q[1]*SB];return r}
-function draw(){
- const pl=+p.value,ql=+q.value,pg=+g.value,v2=+v.value;vp.textContent=pl;vq.textContent=ql;vg.textContent=pg;vv.textContent=v2.toFixed(3);
- const enf=en.checked,qmax=+qx.value;vqx.textContent=qmax;const r=run(pl,ql,pg,v2,enf,qmax,-30);
- if(!r.ok){st.innerHTML='<span class="bad">No convergence for this operating point.</span>'}
- else{const lo=r.V[2]<0.95;st.innerHTML=(r.lim?'<span class="bad">Gen2 at its '+r.lim+' limit ('+r.qg[1].toFixed(1)+' Mvar), bus switched PV to PQ</span><br>':'')+(lo?'<span class="bad">JB3 voltage below 0.95 pu (not compliant)</span>':'<span class="ok">All voltages within 0.95 to 1.05 pu</span>')+' &middot; '+(r.hist.length-1)+' iterations'}
- const nm=['JB1','JB2','JB3'];let h='<tr><th>Bus</th><th>V [pu]</th><th>Angle [deg]</th><th>P inj [MW]</th><th>Q inj [Mvar]</th><th>Q gen [Mvar]</th></tr>';
- for(let i=0;i<3;i++)h+=`<tr><td>${nm[i]}</td><td>${r.V[i].toFixed(4)}</td><td>${(r.T[i]*180/Math.PI).toFixed(3)}</td><td>${(r.P[i]*SB).toFixed(2)}</td><td>${(r.Q[i]*SB).toFixed(2)}</td><td>${i<2?(r.Q[i]*SB).toFixed(2):'-'}</td></tr>`;
- h+=`<tr><td colspan=6>Total loss: <b>${r.loss.reduce((a,b)=>a+b,0).toFixed(3)} MW</b> (L12 ${r.loss[0].toFixed(3)}, L23 ${r.loss[1].toFixed(3)}, L13 ${r.loss[2].toFixed(3)})</td></tr>`;t.innerHTML=h;
- document.getElementById('h').textContent=r.hist.map(e=>e.toExponential(1)).join('  \u2192  ');
- if(r.lim)document.getElementById("sv");const pos=[[110,70],[390,70],[250,250]];let s='';
- Z.forEach(([i,j])=>s+=`<line x1="${pos[i][0]}" y1="${pos[i][1]}" x2="${pos[j][0]}" y2="${pos[j][1]}" stroke="#222" stroke-width="3"/>`);
- pos.forEach(([x,y],i)=>{const bad=r.V[i]<0.95||r.V[i]>1.05;s+=`<rect x="${x-45}" y="${y-6}" width="90" height="12" fill="#000"/><text x="${i==2?x-70:x}" y="${i==2?y+5:y-14}" text-anchor="middle" font-size="14" font-weight="bold">${nm[i]}</text><text x="${x}" y="${y+26}" text-anchor="middle" font-size="12" fill="${bad?'#c0392b':'#1f5fa8'}">${r.V[i].toFixed(3)} pu, ${(r.T[i]*180/Math.PI).toFixed(2)}\u00b0</text>`});
- if(r.lim)s+=`<text x="${pos[1][0]}" y="${pos[1][1]-34}" text-anchor="middle" font-size="12" fill="#c0392b" font-weight="bold">Gen2 at ${r.lim} limit</text>`;
- s+=`<text x="250" y="305" text-anchor="middle" font-size="12" fill="#c0392b">Load ${pl} MW + j${ql} Mvar at JB3</text>`;
- sv.innerHTML=s}
-document.getElementById('b30').onclick=()=>{p.value=156;q.value=78;draw()};document.getElementById('b0').onclick=()=>{p.value=120;q.value=60;g.value=40;v.value=1.01;qx.value=35;en.checked=true;draw()};
-['p','q','g','v','qx','en'].forEach(id=>document.getElementById(id).addEventListener('input',draw));draw();if(location.hash==='#plus30')document.getElementById('b30').click();
-</script></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Newton-Raphson Load Flow Studio</title>
+<meta name="description" content="Interactive AC power flow tool: edit a network, solve it with Newton-Raphson, fast decoupled or Gauss-Seidel, run N-1 and a PV curve, and follow each Newton-Raphson step. IEEE 14 and 30 bus cases.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true"><svg viewBox="0 0 32 32" width="30" height="30"><circle cx="8" cy="8" r="4" fill="#38bdf8"/><circle cx="24" cy="10" r="4" fill="#a3e635"/><circle cx="16" cy="25" r="4" fill="#fbbf24"/><path d="M8 8L24 10L16 25Z" fill="none" stroke="#e2e8f0" stroke-width="1.6"/></svg></div>
+    <div><h1 id="h-title"></h1><p id="h-sub"></p></div>
+  </div>
+  <div class="controls">
+    <label>Cas<select id="sel-case"></select></label>
+    <label id="lbl-method">Method<select id="sel-method"></select></label>
+    <label class="chk"><input type="checkbox" id="chk-qlim"><span id="lbl-qlim"></span></label>
+    <div class="menu">
+      <button id="btn-import" type="button"></button>
+      <button id="btn-export" type="button" aria-haspopup="true"></button>
+      <div class="dropdown" id="dd-export" hidden>
+        <button data-exp="json"></button><button data-exp="csv"></button><button data-exp="png"></button><button data-exp="pdf"></button>
+      </div>
+      <input type="file" id="file-in" accept=".json,.m,application/json,text/plain" hidden>
+    </div>
+    <button id="btn-lang" type="button" class="ghost"></button>
+  </div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="toolbar" id="toolbar">
+      <div class="seg" id="tools">
+        <button data-tool="select" class="on"></button><button data-tool="bus"></button><button data-tool="line"></button><button data-tool="del"></button>
+      </div>
+      <div class="seg">
+        <button id="btn-undo"></button><button id="btn-redo"></button><button id="btn-layout"></button>
+      </div>
+      <div class="opts">
+        <label class="chk"><input type="checkbox" id="o-flows"><span id="lo-flows"></span></label>
+        <label class="chk"><input type="checkbox" id="o-angles"><span id="lo-angles"></span></label>
+        <label class="chk"><input type="checkbox" id="o-names" checked><span id="lo-names"></span></label>
+      </div>
+    </div>
+    <div class="banner" id="banner"></div>
+    <div class="canvas-wrap">
+      <svg id="diagram" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid meet" role="img" aria-label="One-line diagram"></svg>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="loadbar">
+      <label><span id="lb-title"></span> <b id="lam-val">1.00</b>×</label>
+      <input type="range" id="lam" min="0.3" max="2.5" step="0.01" value="1">
+      <label class="chk"><input type="checkbox" id="lam-gen" checked><span id="lb-gen"></span></label>
+      <button id="lam-reset" type="button" class="ghost">1.00×</button>
+    </div>
+  </section>
+  <aside class="inspector" id="inspector"></aside>
+</main>
+
+<section class="panel">
+  <nav class="tabs" id="tabs">
+    <button data-tab="results" class="on"></button><button data-tab="step"></button><button data-tab="methods"></button><button data-tab="n1"></button><button data-tab="pv"></button>
+  </nav>
+  <div class="tabbody" id="tabbody"></div>
+</section>
+
+<footer>
+  <p><span id="f-1"></span> <a href="https://github.com/iliasskjaja/newton-raphson-load-flow">github.com/iliasskjaja/newton-raphson-load-flow</a></p>
+  <p id="f-2"></p><p id="f-3"></p>
+</footer>
+<div id="report" class="report"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

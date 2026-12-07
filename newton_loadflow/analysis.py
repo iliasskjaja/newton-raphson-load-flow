@@ -29,14 +29,27 @@ def _line_name(net: Network, k: int) -> str:
     return "%s-%s" % (net.buses[ln.from_bus].name, net.buses[ln.to_bus].name)
 
 
-def n_minus_1(net: Network, vmin: float = 0.95, vmax: float = 1.05, method: str = "newton",
+def n_minus_1(net: Network, vmin: Optional[float] = None, vmax: Optional[float] = None, method: str = "newton",
               include_generators: bool = True, enforce_q_limits: bool = False) -> List[Contingency]:
     """Remove each in-service line (and each non-swing generator) one at a time and re-solve.
 
-    Voltage limits default to 0.95 to 1.05 pu and are checked on buses whose voltage is not held by a
-    generator (PQ buses, and PV buses that hit a reactive limit). Line overloads are only checked for lines that have a
+    Voltage limits default to the case limits (``net.vmin``, ``net.vmax``, 0.95 to 1.05 pu unless the case says otherwise) and are checked on buses whose voltage is not held by a
+    generator (PQ buses, and PV buses that hit a reactive limit). Buses that already violate the limits
+    in the intact network are not reported again. Line overloads are only checked for lines that have a
     thermal rating (``rate_mva`` > 0).
     """
+    vmin = net.vmin if vmin is None else vmin
+    vmax = net.vmax if vmax is None else vmax
+    # buses that already violate the limits in the intact network are not counted again in each outage
+    pre = set()
+    try:
+        r0 = solve(net, method=method, enforce_q_limits=enforce_q_limits)
+        for i, b in enumerate(net.buses):
+            reg = b.kind is not BusType.PQ and b.name not in r0.q_limited and (b.kind is BusType.SWING or b.gen_in_service)
+            if not reg and (r0.vm[i] < vmin or r0.vm[i] > vmax):
+                pre.add(i)
+    except ConvergenceError:
+        pass
     out: List[Contingency] = []
     cases = [("line", k) for k, ln in enumerate(net.lines) if ln.in_service]
     if include_generators:
@@ -66,7 +79,7 @@ def n_minus_1(net: Network, vmin: float = 0.95, vmax: float = 1.05, method: str 
         c.vm_min, c.vm_min_bus, c.vm_max = float(r.vm[i_min]), net.buses[i_min].name, float(r.vm[i_max])
         for i, b in enumerate(net.buses):
             regulated = b.kind is not BusType.PQ and b.name not in r.q_limited and (b.kind is BusType.SWING or b.gen_in_service)
-            if regulated:  # voltage held at the generator set point
+            if regulated or i in pre:  # voltage held by a generator, or already outside the limits before the outage
                 continue
             if r.vm[i] < vmin or r.vm[i] > vmax:
                 c.voltage_violations.append("%s %.4f pu" % (b.name, r.vm[i]))

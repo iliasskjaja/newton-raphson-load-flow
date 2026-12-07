@@ -35,6 +35,14 @@ for (const c of ['three_bus', 'ieee14', 'ieee30']) {
   });
 }
 
+test('flat start gives the same iteration history as Python', () => {
+  for (const c of ['ieee14', 'ieee30']) {
+    const r = solve(load(c), { flat: true }), e = ref[c].flat;
+    assert.equal(r.iterations, e.iterations);
+    close(r.history, e.history, 1e-9, 'history');
+  }
+});
+
 test('MATPOWER .m import gives the IEEE 14 result', () => {
   const m = parseMatpower(fs.readFileSync(new URL('./data/case14.m', import.meta.url), 'utf8'));
   const r = solve(m);

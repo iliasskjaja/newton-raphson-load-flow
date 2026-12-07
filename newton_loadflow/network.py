@@ -60,6 +60,8 @@ class Network:
     buses: List[Bus] = field(default_factory=list)
     lines: List[Line] = field(default_factory=list)
     name: str = ""
+    vmin: float = 0.95   # voltage limits used by the N-1 check [pu]
+    vmax: float = 1.05
 
     @property
     def z_base(self) -> float:
@@ -214,6 +216,7 @@ class Network:
                               shift_deg=br.get("shift", 0.0), in_service=bool(br.get("status", 1)),
                               rate_mva=br.get("rate", 0.0)))
         net.name = d.get("name", "")
+        net.vmin, net.vmax = float(d.get("vmin", 0.95)), float(d.get("vmax", 1.05))
         return net
 
     def to_dict(self, unit: str = "pu") -> dict:
@@ -236,4 +239,4 @@ class Network:
                      "b": l.b_siemens * scale[2], "tap": l.tap, "shift": l.shift_deg, "rate": l.rate_mva,
                      "status": int(l.in_service)} for l in self.lines]
         return {"name": self.name, "base_mva": self.base_mva, "base_kv": self.base_kv, "unit": unit,
-                "buses": buses, "gens": gens, "branches": branches}
+                "vmin": self.vmin, "vmax": self.vmax, "buses": buses, "gens": gens, "branches": branches}

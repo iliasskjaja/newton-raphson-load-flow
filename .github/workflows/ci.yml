@@ -1,7 +1,7 @@
 name: CI
 on: [push, pull_request]
 jobs:
-  test:
+  python:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -14,3 +14,12 @@ jobs:
       - run: pip install -e ".[test,figures]"
       - run: pytest -q
       - run: python scripts/make_figures.py
+      - run: python scripts/make_reference.py
+  browser-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/engine.test.mjs

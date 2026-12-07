@@ -34,7 +34,8 @@ def convert(path, title, source, layout=True):
     for r in _matrix(text, "branch"):
         branches.append({"from": int(r[0]), "to": int(r[1]), "r": r[2], "x": r[3], "b": r[4], "rate": r[5],
                          "tap": r[8] if r[8] else 1.0, "shift": r[9], "status": int(r[10])})
-    case = {"name": title, "source": source, "base_mva": base, "base_kv": 1.0, "unit": "pu",
+    rows = _matrix(text, "bus")
+    case = {"vmax": rows[0][11], "vmin": rows[0][12], "name": title, "source": source, "base_mva": base, "base_kv": 1.0, "unit": "pu",
             "buses": buses, "gens": gens, "branches": branches}
     if layout:
         import networkx as nx

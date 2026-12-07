@@ -1,0 +1,731 @@
+import {
+  METHODS, cloneModel, modelFromCase, modelToCase, parseMatpower, buildYbus, solve, defaults, branchFlows, nMinus1, loadingMargin, islands,
+} from './loadflow.js';
+import { STR } from './i18n.js';
+
+defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const CASES = [['three_bus', '3-bus 20 kV (TP)'], ['ieee14', 'IEEE 14-bus'], ['ieee30', 'IEEE 30-bus']];
+
+const S = {
+  lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
+  caseName: 'three_bus', model: null, res: null, err: null, base: null,
+  method: 'newton', qLimits: false, tool: 'select', sel: null, pending: null,
+  lam: 1, lamGen: true, outage: null,
+  flows: null, angles: false, names: true,
+  tab: 'results', stepIter: 0, playing: null,
+  n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
+  hist: [], histIdx: -1, cases: {},
+};
+const t = (k, a) => {
+  let s = (STR[S.lang][k] !== undefined ? STR[S.lang][k] : STR.en[k]);
+  if (s === undefined) return k;
+  if (a && typeof s === 'string') Object.keys(a).forEach(x => { s = s.split('{' + x + '}').join(a[x]); });
+  return s;
+};
+const f = (x, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : '-');
+const VLIM = () => [S.n1.vmin, S.n1.vmax];
+
+// ---------- model helpers ----------
+function scenarioModel() {
+  const m = cloneModel(S.model);
+  if (S.lam !== 1) m.buses.forEach(b => { b.pd *= S.lam; b.qd *= S.lam; if (S.lamGen && b.type === 'pv') b.pg *= S.lam; });
+  if (S.outage) {
+    if (S.outage.kind === 'line') m.branches[S.outage.index].on = false;
+    else m.buses[S.outage.index].genOn = false;
+  }
+  return m;
+}
+function bname(m, i) { return m.buses[i].name; }
+function layoutIfMissing(m) {
+  if (m.buses.every(b => b.x !== undefined && b.y !== undefined)) return;
+  autoLayout(m, true);
+}
+function autoLayout(m, fromCircle) {
+  const n = m.buses.length;
+  const pos = m.buses.map((b, i) => (fromCircle || b.x === undefined ? { x: 500 + 260 * Math.cos(2 * Math.PI * i / n), y: 310 + 230 * Math.sin(2 * Math.PI * i / n) } : { x: b.x, y: b.y }));
+  const k = Math.sqrt((900 * 520) / n) * 0.8;
+  for (let it = 0; it < 400; it++) {
+    const disp = pos.map(() => ({ x: 0, y: 0 }));
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      let dx = pos[i].x - pos[j].x, dy = pos[i].y - pos[j].y; const d = Math.max(Math.hypot(dx, dy), 0.01);
+      const rep = k * k / d; dx /= d; dy /= d;
+      disp[i].x += dx * rep; disp[i].y += dy * rep; disp[j].x -= dx * rep; disp[j].y -= dy * rep;
+    }
+    m.branches.forEach(br => {
+      let dx = pos[br.from].x - pos[br.to].x, dy = pos[br.from].y - pos[br.to].y; const d = Math.max(Math.hypot(dx, dy), 0.01);
+      const att = d * d / k; dx /= d; dy /= d;
+      disp[br.from].x -= dx * att; disp[br.from].y -= dy * att; disp[br.to].x += dx * att; disp[br.to].y += dy * att;
+    });
+    const temp = 60 * (1 - it / 400) + 1;
+    pos.forEach((p, i) => { const d = Math.max(Math.hypot(disp[i].x, disp[i].y), 0.01); p.x += disp[i].x / d * Math.min(d, temp); p.y += disp[i].y / d * Math.min(d, temp); });
+  }
+  const xs = pos.map(p => p.x), ys = pos.map(p => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  m.buses.forEach((b, i) => {
+    b.x = Math.round(70 + (pos[i].x - x0) / Math.max(x1 - x0, 1) * 860);
+    b.y = Math.round(70 + (pos[i].y - y0) / Math.max(y1 - y0, 1) * 480);
+  });
+}
+
+// ---------- history ----------
+function snapshot() { return JSON.stringify(S.model); }
+function pushHistory() {
+  S.hist = S.hist.slice(0, S.histIdx + 1); S.hist.push(snapshot()); S.histIdx = S.hist.length - 1;
+  if (S.hist.length > 100) { S.hist.shift(); S.histIdx--; }
+  updateUndo();
+}
+function updateUndo() { $('#btn-undo').disabled = S.histIdx <= 0; $('#btn-redo').disabled = S.histIdx >= S.hist.length - 1; }
+function undoRedo(d) {
+  const i = S.histIdx + d; if (i < 0 || i >= S.hist.length) return;
+  S.histIdx = i; S.model = JSON.parse(S.hist[i]);
+  if (S.sel && ((S.sel.type === 'bus' && !S.model.buses[S.sel.i]) || (S.sel.type === 'br' && !S.model.branches[S.sel.i]))) S.sel = null;
+  updateUndo(); recompute();
+}
+
+// ---------- solve ----------
+function recompute() {
+  const m = scenarioModel();
+  S.scn = m;
+  try {
+    S.res = solve(m, { method: S.method, qLimits: S.qLimits });
+    S.err = null;
+  } catch (e) {
+    S.res = null; S.err = String(e.message || e);
+  }
+  S.n1.data = null; S.pv = null; S.meth = null;
+  renderAll();
+}
+function whyText(err) {
+  const [code, arg] = err.split(':');
+  return t('why_' + code, { e: arg });
+}
+
+// ---------- colors ----------
+function lerp(a, b, u) { return a + (b - a) * u; }
+function vColor(v, light) {
+  const stops = [[0.90, 0], [0.95, 28], [1.0, 150], [1.05, 195], [1.10, 270]];
+  let h = stops[0][1];
+  if (v >= stops[stops.length - 1][0]) h = stops[stops.length - 1][1];
+  else for (let i = 0; i < stops.length - 1; i++) if (v >= stops[i][0] && v < stops[i + 1][0]) h = lerp(stops[i][1], stops[i + 1][1], (v - stops[i][0]) / (stops[i + 1][0] - stops[i][0]));
+  return `hsl(${h.toFixed(0)} ${light ? 70 : 78}% ${light ? 45 : 55}%)`;
+}
+function lColor(r) {
+  const stops = [[0, [56, 189, 248]], [0.5, [163, 230, 53]], [0.8, [251, 191, 36]], [1, [239, 68, 68]]];
+  r = Math.max(0, Math.min(1, r));
+  for (let i = 0; i < stops.length - 1; i++) if (r <= stops[i + 1][0]) {
+    const u = (r - stops[i][0]) / (stops[i + 1][0] - stops[i][0]);
+    const c = stops[i][1].map((x, j) => Math.round(lerp(x, stops[i + 1][1][j], u)));
+    return `rgb(${c})`;
+  }
+  return 'rgb(239,68,68)';
+}
+
+// ---------- diagram ----------
+function diagramState() {
+  // result used to color the diagram (the Step tab shows an intermediate iteration)
+  if (S.tab === 'step' && S.stepRes) {
+    const tr = S.stepRes.trace[Math.min(S.stepIter, S.stepRes.trace.length - 1)];
+    const va = tr.va.map(a => a * 180 / Math.PI);
+    return { vm: tr.vm, va, flows: branchFlows(S.scn, tr.vm, va), step: true };
+  }
+  return S.res;
+}
+function renderDiagram(svgEl, theme = 'dark', interactive = true) {
+  const m = S.scn || S.model, R = interactive ? diagramState() : S.res;
+  const light = theme === 'light';
+  const ink = light ? '#111827' : '#e2e8f0', muted = light ? '#4b5563' : '#93a1ba', edge = light ? '#374151' : '#0b1220';
+  let maxS = 0;
+  if (R) R.flows.forEach(fl => { if (fl.s > maxS) maxS = fl.s; });
+  let out = '';
+  // branches
+  m.branches.forEach((br, k) => {
+    const a = m.buses[br.from], b = m.buses[br.to];
+    const fl = R ? R.flows[k] : null;
+    const rated = br.rate > 0;
+    const ratio = fl && br.on ? (rated ? fl.s / br.rate : (maxS > 0 ? fl.s / maxS : 0)) : 0;
+    const col = !br.on ? (light ? '#9ca3af' : '#475569') : (R ? lColor(rated ? ratio : ratio * 0.8) : (light ? '#6b7280' : '#64748b'));
+    const w = br.on ? 2.2 + (R && maxS > 0 ? 4.5 * Math.sqrt(fl.s / maxS) : 0) : 1.6;
+    const sel = S.sel && S.sel.type === 'br' && S.sel.i === k;
+    const tip = `${esc(a.name)}-${esc(b.name)}` + (fl && br.on ? `  P ${f(fl.pf, 2)} MW  Q ${f(fl.qf, 2)} Mvar  S ${f(fl.s, 1)} MVA  loss ${f(fl.loss, 3)} MW` : '  (out of service)');
+    if (sel) out += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#38bdf8" stroke-width="${w + 8}" stroke-opacity=".28" stroke-linecap="round"/>`;
+    out += `<g data-br="${k}" style="cursor:pointer"><title>${tip}</title>` +
+      `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="transparent" stroke-width="16"/>` +
+      `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${col}" stroke-width="${w.toFixed(1)}" stroke-linecap="round" ${br.on ? '' : 'stroke-dasharray="6 6"'}/>`;
+    if (interactive && br.on && fl && Math.abs(fl.pf) > 0.05) {
+      const fwd = fl.pf >= 0;
+      out += `<line class="flow ${fwd ? '' : 'rev'}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${light ? '#fff' : '#f8fafc'}" stroke-opacity=".75" stroke-width="${Math.max(1.4, w * 0.35).toFixed(1)}" stroke-linecap="round" pointer-events="none"/>`;
+    }
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    if (br.tap !== 1 || br.shift !== 0) {
+      const ang = Math.atan2(b.y - a.y, b.x - a.x), ux = Math.cos(ang) * 5, uy = Math.sin(ang) * 5;
+      out += `<circle cx="${mx - ux}" cy="${my - uy}" r="8" fill="${light ? '#fff' : '#0b1220'}" stroke="${col}" stroke-width="2"/><circle cx="${mx + ux}" cy="${my + uy}" r="8" fill="${light ? '#fff' : '#0b1220'}" stroke="${col}" stroke-width="2"/>`;
+    }
+    if (S.flows && fl && br.on) {
+      const px = a.x + (b.x - a.x) * 0.5, py = a.y + (b.y - a.y) * 0.5;
+      out += `<g pointer-events="none"><rect x="${px - 28}" y="${py - 20}" width="56" height="14" rx="4" fill="${light ? '#fff' : '#0b1220'}" fill-opacity=".85"/><text x="${px}" y="${py - 9.5}" text-anchor="middle" font-size="10.5" fill="${ink}" font-family="ui-monospace,monospace">${fl.pf >= 0 ? '→' : '←'} ${f(Math.abs(fl.pf), 1)}</text></g>`;
+    }
+    out += '</g>';
+  });
+  // buses
+  m.buses.forEach((b, i) => {
+    const v = R ? R.vm[i] : null;
+    const fill = v !== null ? vColor(v, light) : (light ? '#9ca3af' : '#64748b');
+    const [lo, hi] = VLIM();
+    const regulated = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(R && R.qLimited && i in R.qLimited));
+    const bad = v !== null && !regulated && (v < lo || v > hi);
+    const sel = S.sel && S.sel.type === 'bus' && S.sel.i === i;
+    const pend = S.pending === i;
+    const R0 = 13;
+    out += `<g data-bus="${i}" style="cursor:${S.tool === 'select' ? 'grab' : 'pointer'}">`;
+    if (sel || pend) out += `<circle cx="${b.x}" cy="${b.y}" r="${R0 + 8}" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>`;
+    // generator symbol
+    if (b.type !== 'pq' || b.pg || b.qg) {
+      const on = b.genOn || b.type === 'swing';
+      out += `<line x1="${b.x}" y1="${b.y - R0}" x2="${b.x}" y2="${b.y - 27}" stroke="${on ? ink : muted}" stroke-width="1.6"/><circle cx="${b.x}" cy="${b.y - 37}" r="10" fill="${light ? '#fff' : '#0b1220'}" stroke="${on ? '#fbbf24' : muted}" stroke-width="2"/><text x="${b.x}" y="${b.y - 33.5}" text-anchor="middle" font-size="11" fill="${on ? '#fbbf24' : muted}" font-weight="700">${b.type === 'swing' ? 'S' : 'G'}</text>`;
+      if (R && on) out += `<text x="${b.x + 15}" y="${b.y - 34}" font-size="10" fill="${muted}" font-family="ui-monospace,monospace">${f(R.pGen ? R.pGen[i] : b.pg, 0)}</text>`;
+    }
+    // load arrow
+    if (b.pd || b.qd) {
+      out += `<line x1="${b.x}" y1="${b.y + R0}" x2="${b.x}" y2="${b.y + 26}" stroke="${ink}" stroke-width="1.6"/><path d="M${b.x - 6} ${b.y + 25}L${b.x + 6} ${b.y + 25}L${b.x} ${b.y + 34}Z" fill="${ink}"/><text x="${b.x + 9}" y="${b.y + 34}" font-size="10" fill="${muted}" font-family="ui-monospace,monospace">${f(b.pd * (interactive ? S.lam : 1), b.pd < 10 ? 1 : 0)}</text>`;
+    }
+    if (b.bs || b.gs) out += `<g stroke="${ink}" stroke-width="1.6"><line x1="${b.x + R0}" y1="${b.y + 6}" x2="${b.x + 22}" y2="${b.y + 12}"/><line x1="${b.x + 17}" y1="${b.y + 6}" x2="${b.x + 29}" y2="${b.y + 6}"/><line x1="${b.x + 17}" y1="${b.y + 11}" x2="${b.x + 29}" y2="${b.y + 11}"/></g>`;
+    const swing = b.type === 'swing';
+    out += swing ? `<rect x="${b.x - R0}" y="${b.y - R0}" width="${2 * R0}" height="${2 * R0}" rx="5" fill="${fill}" stroke="${bad ? '#ef4444' : edge}" stroke-width="${bad ? 3 : 2}"/>` :
+      `<circle cx="${b.x}" cy="${b.y}" r="${R0}" fill="${fill}" stroke="${bad ? '#ef4444' : edge}" stroke-width="${bad ? 3 : 2}"/>`;
+    out += `<text x="${b.x}" y="${b.y + 4}" text-anchor="middle" font-size="${String(b.id).length > 2 ? 9 : 11.5}" font-weight="700" fill="#06101f" pointer-events="none">${esc(b.id)}</text>`;
+    if (v !== null) {
+      out += `<text x="${b.x + R0 + 4}" y="${b.y - 1}" font-size="10.5" fill="${bad ? '#f87171' : ink}" font-family="ui-monospace,monospace" pointer-events="none">${f(v, 3)}${S.angles ? ' ∠' + f(R.va[i], 1) + '°' : ''}</text>`;
+    }
+    if (S.names && String(b.name) !== String(b.id)) out += `<text x="${b.x + R0 + 4}" y="${b.y + 11}" font-size="10" fill="${muted}" pointer-events="none">${esc(b.name)}</text>`;
+    out += '</g>';
+  });
+  svgEl.innerHTML = out;
+}
+
+function renderLegend() {
+  const vstops = [0.9, 0.95, 1.0, 1.05, 1.1].map(v => vColor(v)).join(',');
+  const lstops = [0, 0.25, 0.5, 0.75, 1].map(r => lColor(r)).join(',');
+  const rated = S.scn && S.scn.branches.some(b => b.rate > 0);
+  $('#legend').innerHTML =
+    `<div><div>${t('legend_v')}</div><i class="bar" style="background:linear-gradient(90deg,${vstops})"></i><div class="scale"><span>0.90</span><span>1.00</span><span>1.10</span></div></div>` +
+    `<div><div>${t('legend_l')}, % ${rated ? t('legend_l_rated') : t('legend_l_rel')}</div><i class="bar" style="background:linear-gradient(90deg,${lstops})"></i><div class="scale"><span>0</span><span>50</span><span>100%</span></div></div>`;
+}
+
+function renderBanner() {
+  const el = $('#banner');
+  el.className = 'banner';
+  let h = '';
+  if (S.err) {
+    el.classList.add('bad');
+    h = `<div>${t('fail', { why: esc(whyText(S.err)) })}</div>`;
+  } else {
+    const R = S.res, m = S.scn, [lo, hi] = VLIM();
+    h = `<div>${t('conv', { n: R.iterations, m: t(S.method), e: R.history[R.history.length - 1].toExponential(1) })} · ${t('generation')} ${f(R.pGen.reduce((a, b) => a + b, 0), 1)} MW · ${t('load')} ${f(R.totalLoad, 1)} MW · ${t('losses')} ${f(R.totalLoss, 3)} MW</div>`;
+    const viol = [];
+    m.buses.forEach((b, i) => {
+      const regulated = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(i in R.qLimited));
+      if (!regulated && (R.vm[i] < lo || R.vm[i] > hi)) viol.push(`${esc(b.name)} ${f(R.vm[i], 4)}`);
+    });
+    const over = [];
+    m.branches.forEach((br, k) => { if (br.on && br.rate > 0 && R.flows[k].s > br.rate) over.push(`${esc(bname(m, br.from))}-${esc(bname(m, br.to))} ${(100 * R.flows[k].s / br.rate).toFixed(0)}%`); });
+    if (viol.length || over.length) {
+      el.classList.add('warn');
+      h += `<div>${viol.length ? t('vviol', { lo, hi, list: viol.join(', ') }) : ''} ${over.length ? '⚠ ' + over.join(', ') : ''}</div>`;
+    } else h += `<div>${t('vok', { lo, hi })}</div>`;
+    const ql = Object.keys(R.qLimited);
+    if (ql.length) { el.classList.add('warn'); h += `<div>${t('qhit', { list: ql.map(i => esc(m.buses[i].name) + ' ' + R.qLimited[i]).join(', ') })}</div>`; }
+  }
+  if (S.outage) {
+    const m = S.model, nm = S.outage.kind === 'line' ? t('n1_line', { x: `${esc(bname(m, m.branches[S.outage.index].from))}-${esc(bname(m, m.branches[S.outage.index].to))}` }) : t('n1_gen', { x: esc(bname(m, S.outage.index)) });
+    h += `<div>${t('preview', { x: nm })} <button id="btn-reset-out">${t('preview_reset')}</button></div>`;
+  }
+  el.innerHTML = h;
+  const rb = $('#btn-reset-out'); if (rb) rb.onclick = () => { S.outage = null; recompute(); };
+}
+
+// ---------- inspector ----------
+function fld(label, key, val, type = 'number', step = 'any') {
+  return `<label class="fld"><span>${label}</span><input data-f="${key}" type="${type}" ${type === 'number' ? `step="${step}"` : ''} value="${esc(val)}"></label>`;
+}
+function renderInspector() {
+  const m = S.model, el = $('#inspector');
+  const R = S.res;
+  let h = '';
+  if (S.sel && S.sel.type === 'bus' && m.buses[S.sel.i]) {
+    const i = S.sel.i, b = m.buses[i];
+    h += `<h2>${t('selected_bus', { n: esc(b.name) })}</h2>`;
+    h += fld(t('name'), 'name', b.name, 'text');
+    h += `<label class="fld"><span>${t('type')}</span><select data-f="type">${['swing', 'pv', 'pq'].map(k => `<option value="${k}" ${b.type === k ? 'selected' : ''}>${t(k)}</option>`).join('')}</select></label>`;
+    if (b.type === 'swing') h += fld(t('vm'), 'vm', +b.vm.toFixed(4)) + fld(t('va'), 'va', b.va);
+    if (b.type === 'pv') h += `<label class="fld"><span>${t('gen_on')}</span><input type="checkbox" data-f="genOn" ${b.genOn ? 'checked' : ''}></label>` + fld(t('pg'), 'pg', b.pg) + fld(t('vm'), 'vm', +b.vm.toFixed(4)) +
+      fld(t('qmin'), 'qmin', b.qmin === null ? '' : b.qmin) + fld(t('qmax'), 'qmax', b.qmax === null ? '' : b.qmax);
+    if (b.type === 'pq') h += fld(t('pg'), 'pg', b.pg) + fld(t('qg'), 'qg', b.qg);
+    h += fld(t('pd'), 'pd', b.pd) + fld(t('qd'), 'qd', b.qd) + fld(t('gs'), 'gs', b.gs) + fld(t('bs'), 'bs', b.bs);
+    if (R) {
+      h += `<h3>${t('result_here')}</h3><div class="kv"><span>V</span><span>${f(R.vm[i], 4)} pu</span><span>${t('va')}</span><span>${f(R.va[i], 3)}°</span>` +
+        `<span>${t('col_pg')}</span><span>${f(R.pGen[i], 2)}</span><span>${t('col_qg')}</span><span>${f(R.qGen[i], 2)}</span></div>`;
+    }
+    h += `<p><button data-act="del" class="danger">${t('delete')}</button></p>`;
+  } else if (S.sel && S.sel.type === 'br' && m.branches[S.sel.i]) {
+    const k = S.sel.i, br = m.branches[k];
+    h += `<h2>${t('selected_line', { n: esc(bname(m, br.from)) + ' – ' + esc(bname(m, br.to)) })}</h2>`;
+    h += `<label class="fld"><span>${t('status')}</span><input type="checkbox" data-f="on" ${br.on ? 'checked' : ''}></label>`;
+    h += fld(t('r'), 'r', +br.r.toPrecision(6)) + fld(t('x'), 'x', +br.x.toPrecision(6)) + fld(t('b'), 'b', +br.b.toPrecision(6)) + fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
+    if (R && br.on) {
+      const fl = R.flows[k];
+      h += `<h3>${t('result_here')}</h3><div class="kv"><span>${t('col_pf')}</span><span>${f(fl.pf, 2)}</span><span>${t('col_qf')}</span><span>${f(fl.qf, 2)}</span><span>${t('col_pt')}</span><span>${f(fl.pt, 2)}</span><span>${t('col_qt')}</span><span>${f(fl.qt, 2)}</span><span>${t('col_loss')}</span><span>${f(fl.loss, 3)}</span><span>${t('col_s')}</span><span>${f(fl.s, 1)}</span></div>`;
+    }
+    h += `<p><button data-act="del" class="danger">${t('delete')}</button></p>`;
+  } else {
+    h += `<h2>${esc(m.name || '')}</h2><div class="kv"><span>${t('bus')}</span><span>${m.buses.length}</span><span>${t('line')}</span><span>${m.branches.length}</span><span>Base</span><span>${m.baseMVA} MVA</span></div>`;
+    if (m.source) h += `<p class="note" style="color:var(--muted);font-size:12px">${esc(m.source)}</p>`;
+    h += `<h3>${t('help_title')}</h3><ul class="help">${t('help').map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  }
+  el.innerHTML = h;
+  el.querySelectorAll('[data-f]').forEach(inp => {
+    inp.addEventListener('input', () => applyField(inp, false));
+    inp.addEventListener('change', () => applyField(inp, true));
+  });
+  const d = el.querySelector('[data-act=del]'); if (d) d.onclick = () => deleteSel();
+}
+function applyField(inp, commit) {
+  const m = S.model, key = inp.dataset.f;
+  const tgt = S.sel.type === 'bus' ? m.buses[S.sel.i] : m.branches[S.sel.i];
+  let val;
+  if (inp.type === 'checkbox') val = inp.checked;
+  else if (inp.type === 'text' || inp.tagName === 'SELECT') val = inp.value;
+  else if (inp.value.trim() === '') val = (key === 'qmin' || key === 'qmax') ? null : NaN;
+  else val = parseFloat(inp.value);
+  if (typeof val === 'number' && !Number.isFinite(val)) return;
+  if (key === 'type') {
+    if (val === 'swing') m.buses.forEach(b => { if (b.type === 'swing') b.type = 'pv'; });
+    tgt.type = val;
+    if (val === 'pv' && !tgt.genOn) tgt.genOn = true;
+    commit = true;
+  } else if ((key === 'qmin' || key === 'qmax')) {
+    tgt[key] = val;
+    if (tgt.qmin === null && tgt.qmax !== null) tgt.qmin = -9999; if (tgt.qmax === null && tgt.qmin !== null) tgt.qmax = 9999;
+  } else if (key === 'tap' && val === 0) return;
+  else tgt[key] = val;
+  if (commit) pushHistory();
+  const keepFocus = !commit && inp.type !== 'checkbox' ? inp : null;
+  recompute({ keep: keepFocus });
+}
+
+function deleteSel() {
+  if (!S.sel) return;
+  const m = S.model;
+  if (S.sel.type === 'bus') {
+    const i = S.sel.i;
+    m.buses.splice(i, 1);
+    m.branches = m.branches.filter(br => br.from !== i && br.to !== i);
+    m.branches.forEach(br => { if (br.from > i) br.from--; if (br.to > i) br.to--; });
+  } else m.branches.splice(S.sel.i, 1);
+  S.sel = null; S.outage = null; pushHistory(); recompute();
+}
+
+// ---------- diagram interaction ----------
+let drag = null;
+function svgPoint(ev) {
+  const svg = $('#diagram'), pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse()); return { x: p.x, y: p.y };
+}
+function initDiagram() {
+  const svg = $('#diagram');
+  svg.addEventListener('pointerdown', ev => {
+    const busEl = ev.target.closest('[data-bus]'), brEl = ev.target.closest('[data-br]');
+    const p = svgPoint(ev);
+    if (S.tool === 'select') {
+      if (busEl) {
+        const i = +busEl.dataset.bus; S.sel = { type: 'bus', i };
+        drag = { i, dx: S.model.buses[i].x - p.x, dy: S.model.buses[i].y - p.y, moved: false };
+        svg.setPointerCapture(ev.pointerId); renderInspector(); renderDiagram(svg);
+      } else if (brEl) { S.sel = { type: 'br', i: +brEl.dataset.br }; renderInspector(); renderDiagram(svg); } else { S.sel = null; renderInspector(); renderDiagram(svg); }
+    } else if (S.tool === 'bus') {
+      if (!busEl && !brEl) {
+        const m = S.model, id = Math.max(0, ...m.buses.map(b => +b.id || 0)) + 1;
+        m.buses.push({ id, name: String(id), type: 'pq', pd: 0, qd: 0, gs: 0, bs: 0, vm: 1, va: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: Math.round(p.x), y: Math.round(p.y) });
+        S.sel = { type: 'bus', i: m.buses.length - 1 }; S.tool = 'select'; updateTools(); pushHistory(); recompute();
+      }
+    } else if (S.tool === 'line') {
+      if (busEl) {
+        const i = +busEl.dataset.bus;
+        if (S.pending === null) { S.pending = i; renderDiagram(svg); } else if (S.pending !== i) {
+          S.model.branches.push({ from: S.pending, to: i, r: 0.01, x: 0.1, b: 0, tap: 1, shift: 0, on: true, rate: 0 });
+          S.pending = null; S.sel = { type: 'br', i: S.model.branches.length - 1 }; S.tool = 'select'; updateTools(); pushHistory(); recompute();
+        }
+      } else { S.pending = null; renderDiagram(svg); }
+    } else if (S.tool === 'del') {
+      if (busEl) { S.sel = { type: 'bus', i: +busEl.dataset.bus }; deleteSel(); } else if (brEl) { S.sel = { type: 'br', i: +brEl.dataset.br }; deleteSel(); }
+    }
+  });
+  svg.addEventListener('pointermove', ev => {
+    if (!drag) return;
+    const p = svgPoint(ev), b = S.model.buses[drag.i];
+    b.x = Math.max(20, Math.min(980, Math.round(p.x + drag.dx))); b.y = Math.max(20, Math.min(600, Math.round(p.y + drag.dy))); drag.moved = true;
+    S.scn.buses[drag.i].x = b.x; S.scn.buses[drag.i].y = b.y;
+    renderDiagram(svg);
+  });
+  const end = ev => { if (drag) { if (drag.moved) pushHistory(); drag = null; try { svg.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ } } };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+}
+function updateTools() {
+  document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === S.tool));
+  if (S.tool !== 'line') S.pending = null;
+  $('#diagram').style.cursor = S.tool === 'bus' ? 'crosshair' : 'default';
+}
+
+// ---------- charts ----------
+function chart({ series, xlog = false, ylog = false, xlabel = '', ylabel = '', w = 560, h = 300, marks = [], vline = null, xmin, xmax, ymin, ymax }) {
+  const pad = { l: 54, r: 14, t: 12, b: 38 };
+  const all = series.flatMap(s => s.pts);
+  const tx = x => (xlog ? Math.log10(Math.max(x, 1e-12)) : x), ty = y => (ylog ? Math.log10(Math.max(y, 1e-18)) : y);
+  const X0 = xmin !== undefined ? tx(xmin) : Math.min(...all.map(p => tx(p[0]))), X1 = xmax !== undefined ? tx(xmax) : Math.max(...all.map(p => tx(p[0])));
+  let Y0 = ymin !== undefined ? ty(ymin) : Math.min(...all.map(p => ty(p[1]))), Y1 = ymax !== undefined ? ty(ymax) : Math.max(...all.map(p => ty(p[1])));
+  if (ylog) { Y0 = Math.floor(Y0); Y1 = Math.ceil(Y1); }
+  if (Y1 === Y0) Y1 += 1;
+  const sx = x => pad.l + (tx(x) - X0) / Math.max(X1 - X0, 1e-12) * (w - pad.l - pad.r), sy = y => h - pad.b - (ty(y) - Y0) / (Y1 - Y0) * (h - pad.t - pad.b);
+  let g = `<rect x="${pad.l}" y="${pad.t}" width="${w - pad.l - pad.r}" height="${h - pad.t - pad.b}" fill="none" stroke="#25324f"/>`;
+  const ystep = ylog ? Math.max(1, Math.ceil((Y1 - Y0) / 8)) : 1;
+  const yt = ylog ? Array.from({ length: Math.floor((Y1 - Y0) / ystep) + 1 }, (_, i) => Y0 + i * ystep) : Array.from({ length: 5 }, (_, i) => Y0 + (Y1 - Y0) * i / 4);
+  yt.forEach(v => { const y = h - pad.b - (v - Y0) / (Y1 - Y0) * (h - pad.t - pad.b); g += `<line x1="${pad.l}" x2="${w - pad.r}" y1="${y}" y2="${y}" stroke="#1b2640"/><text x="${pad.l - 6}" y="${y + 4}" text-anchor="end">${ylog ? '1e' + v : (+v.toFixed(2))}</text>`; });
+  const xt = xlog ? [] : Array.from({ length: 6 }, (_, i) => X0 + (X1 - X0) * i / 5);
+  if (xlog) for (let e = Math.ceil(X0); e <= Math.floor(X1); e++) xt.push(e);
+  xt.forEach(v => { const x = pad.l + (v - X0) / Math.max(X1 - X0, 1e-12) * (w - pad.l - pad.r); g += `<line y1="${pad.t}" y2="${h - pad.b}" x1="${x}" x2="${x}" stroke="#1b2640"/><text x="${x}" y="${h - pad.b + 15}" text-anchor="middle">${xlog ? Math.round(10 ** v) : Math.round(v * 10) / 10}</text>`; });
+  if (vline !== null) g += `<line x1="${sx(vline)}" x2="${sx(vline)}" y1="${pad.t}" y2="${h - pad.b}" stroke="#fbbf24" stroke-dasharray="4 4"/>`;
+  series.forEach(s => {
+    const d = s.pts.map((p, i) => (i ? 'L' : 'M') + sx(p[0]).toFixed(1) + ' ' + sy(p[1]).toFixed(1)).join('');
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+    if (s.dots) s.pts.forEach(p => { g += `<circle cx="${sx(p[0])}" cy="${sy(p[1])}" r="3.5" fill="${s.color}"/>`; });
+  });
+  marks.forEach(mk => { g += `<circle cx="${sx(mk.x)}" cy="${sy(mk.y)}" r="5" fill="none" stroke="${mk.color}" stroke-width="2"/><text x="${sx(mk.x) + (sx(mk.x) > w - 120 ? -8 : 8)}" y="${sy(mk.y) - 8}" text-anchor="${sx(mk.x) > w - 120 ? 'end' : 'start'}" style="fill:${mk.color}">${esc(mk.label)}</text>`; });
+  g += `<text x="${(w + pad.l) / 2}" y="${h - 4}" text-anchor="middle">${esc(xlabel)}</text><text transform="translate(12 ${h / 2}) rotate(-90)" text-anchor="middle">${esc(ylabel)}</text>`;
+  const legend = series.filter(s => s.name).map((s, i) => `<text x="${w - pad.r - 6}" y="${pad.t + 14 + i * 14}" text-anchor="end" style="fill:${s.color}">${esc(s.name)}</text>`).join('');
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" width="100%" style="max-width:${w}px">${g}${legend}</svg>`;
+}
+
+// ---------- tabs ----------
+function mkTable(heads, rows, opts = {}) {
+  const left = opts.left || [0];
+  return `<table class="dt"><thead><tr>${heads.map((x, i) => `<th class="${left.includes(i) ? 'l' : ''}">${x}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+}
+function resultsHTML(R, m, forReport) {
+  if (!R) return `<p class="note">${t('fail', { why: esc(whyText(S.err || 'x')) })}</p>`;
+  const busRows = m.buses.map((b, i) => `<tr ${!forReport && S.sel && S.sel.type === 'bus' && S.sel.i === i ? 'class="sel"' : ''}><td>${esc(b.name)}</td><td class="l">${t(b.type)}${i in R.qLimited ? ' (' + R.qLimited[i] + ')' : ''}</td><td>${f(R.vm[i], 4)}</td><td>${f(R.va[i], 3)}</td><td>${f(R.pGen[i], 2)}</td><td>${f(R.qGen[i], 2)}</td><td>${f(b.pd, 2)}</td><td>${f(b.qd, 2)}</td></tr>`);
+  const sum = k => m.buses.reduce((a, b, i) => a + (k === 'pg' ? R.pGen[i] : k === 'qg' ? R.qGen[i] : k === 'pd' ? b.pd : b.qd), 0);
+  busRows.push(`<tr><td><b>${t('total')}</b></td><td></td><td></td><td></td><td><b>${f(sum('pg'), 2)}</b></td><td><b>${f(sum('qg'), 2)}</b></td><td><b>${f(sum('pd'), 2)}</b></td><td><b>${f(sum('qd'), 2)}</b></td></tr>`);
+  const maxS = Math.max(0, ...R.flows.map(x => x.s));
+  const brRows = m.branches.map((br, k) => { const fl = R.flows[k]; const load = br.rate > 0 ? (100 * fl.s / br.rate).toFixed(0) + '%' : (maxS > 0 ? (100 * fl.s / maxS).toFixed(0) + '%*' : '-');
+    return `<tr><td>${esc(bname(m, br.from))} → ${esc(bname(m, br.to))}${br.on ? '' : ' (out)'}</td><td>${f(fl.pf, 2)}</td><td>${f(fl.qf, 2)}</td><td>${f(fl.pt, 2)}</td><td>${f(fl.qt, 2)}</td><td>${f(fl.loss, 3)}</td><td>${f(fl.s, 1)}</td><td>${load}</td></tr>`; });
+  brRows.push(`<tr><td><b>${t('total')}</b></td><td></td><td></td><td></td><td></td><td><b>${f(R.totalLoss, 3)}</b></td><td></td><td></td></tr>`);
+  const hasRate = m.branches.some(b => b.rate > 0);
+  return `<div class="grid2"><div>${mkTable([t('bus'), t('type'), t('col_v'), t('col_ang'), t('col_pg'), t('col_qg'), t('col_pd'), t('col_qd')], busRows)}</div>` +
+    `<div>${mkTable([t('line'), t('col_pf'), t('col_qf'), t('col_pt'), t('col_qt'), t('col_loss'), t('col_s'), t('col_load')], brRows)}${hasRate ? '' : `<p class="note">* ${t('legend_l_rel')}</p>`}</div></div>`;
+}
+
+// colored matrix
+function heatCell(v, maxAbs) {
+  if (v === 0) return '#111a2e';
+  const u = Math.min(1, Math.log10(1 + 9 * Math.abs(v) / maxAbs));
+  return v > 0 ? `rgba(248,113,113,${0.12 + 0.75 * u})` : `rgba(96,165,250,${0.12 + 0.75 * u})`;
+}
+function matrixHTML(rowLabels, colLabels, M, { digits = 2, numbers = true } = {}) {
+  const maxAbs = Math.max(1e-12, ...M.flatMap(r => Array.from(r, Math.abs)));
+  let h = '<div class="matscroll"><table class="mat"><tr><th></th>' + colLabels.map(c => `<th>${c}</th>`).join('') + '</tr>';
+  M.forEach((row, i) => {
+    h += `<tr><th>${rowLabels[i]}</th>` + Array.from(row).map((v, j) => `<td title="${esc(rowLabels[i])} / ${esc(colLabels[j])} = ${(+v).toPrecision(5)}" style="background:${heatCell(v, maxAbs)}">${numbers ? (Math.abs(v) < 1e-9 ? '·' : (+v).toFixed(digits)) : '&nbsp;'}</td>`).join('') + '</tr>';
+  });
+  return h + '</table></div>';
+}
+function ybusHTML(m) {
+  const { G, B } = buildYbus(m);
+  const n = m.buses.length, names = m.buses.map(b => esc(b.name));
+  const maxAbs = Math.max(1e-12, ...G.flatMap(r => Array.from(r, Math.abs)), ...B.flatMap(r => Array.from(r, Math.abs)));
+  const show = n <= 14;
+  let h = '<div class="matscroll"><table class="mat"><tr><th></th>' + names.map(c => `<th>${c}</th>`).join('') + '</tr>';
+  for (let i = 0; i < n; i++) {
+    h += `<tr><th>${names[i]}</th>`;
+    for (let j = 0; j < n; j++) {
+      const g = G[i][j], b = B[i][j], mag = Math.hypot(g, b);
+      const u = mag === 0 ? 0 : Math.min(1, Math.log10(1 + 9 * mag / Math.hypot(maxAbs, maxAbs)));
+      h += `<td title="Y(${names[i]},${names[j]}) = ${g.toPrecision(5)} ${b < 0 ? '-' : '+'} j${Math.abs(b).toPrecision(5)} pu" style="background:${mag === 0 ? '#111a2e' : `rgba(56,189,248,${0.1 + 0.6 * u})`}">${show ? (mag === 0 ? '·' : `${g.toFixed(1)}<br>${b < 0 ? '-' : '+'}j${Math.abs(b).toFixed(1)}`) : '&nbsp;'}</td>`;
+    }
+    h += '</tr>';
+  }
+  return h + '</table></div>';
+}
+
+function stepHTML() {
+  const m = S.scn;
+  let res;
+  try { res = solve(m, { method: 'newton', qLimits: S.qLimits }); } catch (e) { S.stepRes = null; return `<p class="note">${t('fail', { why: esc(whyText(String(e.message))) })}</p>`; }
+  S.stepRes = res;
+  const tr = res.trace, N = tr.length - 1;
+  S.stepIter = Math.max(0, Math.min(S.stepIter, N));
+  const k = S.stepIter, st = tr[k], n = m.buses.length;
+  const names = m.buses.map(b => esc(b.name));
+  const pvpq = st.pvpq || tr[0].pvpq, pq = st.pq || tr[0].pq;
+  let h = `<p class="note">${t('step_intro')} ${S.method !== 'newton' ? t('step_note_method') : ''}</p>`;
+  h += `<div class="steps"><button id="st-prev">◀ ${t('prev')}</button><button id="st-play">${S.playing ? '❚❚ ' + t('pause') : '▶ ' + t('play')}</button><button id="st-next">${t('next')} ▶</button>` +
+    `<input type="range" id="st-range" min="0" max="${N}" value="${k}"><b>${t('iter')} ${k} / ${N}</b><span style="color:var(--muted)">${t('max_mis')} ${st.err.toExponential(2)} pu</span></div>`;
+  h += `<div class="stepcard"><h4>${t('st_ybus_t')}</h4><p>${t('st_ybus')}</p>${ybusHTML(m)}</div>`;
+  h += `<div class="stepcard"><h4>${t('st_state_t', { k })}</h4><p>${k === 0 ? t('st_state0') : t('st_state', { k })}</p>` +
+    mkTable([t('bus'), t('type'), 'V (pu)', 'θ (deg)'], m.buses.map((b, i) => `<tr><td>${names[i]}</td><td class="l">${t(b.type)}</td><td>${f(st.vm[i], 5)}</td><td>${f(st.va[i] * 180 / Math.PI, 4)}</td></tr>`)) + '</div>';
+  const tol = 1e-8;
+  const mx = Math.max(1e-12, ...st.dp.map(Math.abs), ...st.dq.map(Math.abs));
+  const bars = (labels, vals, kind) => labels.map((lb, i) => { const v = vals[i], w = Math.abs(v) / mx * 50; return `<div class="barrow"><span>${kind} ${lb}</span><div class="track"><div class="fill" style="background:${v >= 0 ? '#f87171' : '#60a5fa'};left:${v >= 0 ? 50 : 50 - w}%;width:${w}%"></div></div><span>${v.toExponential(2)}</span></div>`; }).join('');
+  h += `<div class="stepcard"><h4>${t('st_mis_t')}</h4><p>${t('st_mis', { base: m.baseMVA, tol: tol.toExponential(0) })}</p><div class="grid2"><div>${bars(pvpq.map(i => names[i]), st.dp, 'ΔP')}</div><div>${bars(pq.map(i => names[i]), st.dq, 'ΔQ')}</div></div></div>`;
+  if (st.J) {
+    const lab = pvpq.map(i => 'Δθ ' + names[i]).concat(pq.map(i => 'ΔV ' + names[i]));
+    const rl = pvpq.map(i => 'P ' + names[i]).concat(pq.map(i => 'Q ' + names[i]));
+    h += `<div class="stepcard"><h4>${t('st_jac_t')} (${st.J.length} × ${st.J.length})</h4><p>${t('st_jac')}</p>${matrixHTML(rl, lab, st.J, { digits: 1, numbers: st.J.length <= 13 })}</div>`;
+    h += `<div class="stepcard"><h4>${t('st_dx_t')}</h4><p>${t('st_dx')}</p><div class="grid2"><div>${bars(pvpq.map(i => names[i]), st.dx.slice(0, pvpq.length), 'Δθ')}</div><div>${bars(pq.map(i => names[i]), st.dx.slice(pvpq.length), 'ΔV')}</div></div></div>`;
+  } else h += `<div class="stepcard"><h4>✔ ${t('st_done')}</h4></div>`;
+  const pts = res.history.map((e, i) => [i, Math.max(e, 1e-16)]);
+  h += `<div class="stepcard"><h4>${t('st_conv')}</h4><p>${t('st_quad')}</p>${chart({ series: [{ pts, color: '#38bdf8', dots: true }], ylog: true, xlabel: t('iter'), ylabel: 'max |Δ| (pu)', vline: k, w: 560, h: 240 })}</div>`;
+  return h;
+}
+
+function methodsHTML() {
+  const m = S.scn;
+  const rows = [], series = [];
+  const colors = { newton: '#38bdf8', fast_decoupled: '#a3e635', gauss_seidel: '#fbbf24' };
+  let ref = null;
+  S.meth = {};
+  METHODS.forEach(me => {
+    const t0 = performance.now();
+    let r = null, err = null;
+    try { r = solve(m, { method: me, qLimits: S.qLimits }); } catch (e) { err = e.message; }
+    const dt = performance.now() - t0;
+    if (me === 'newton') ref = r;
+    S.meth[me] = r;
+    if (r) {
+      const dv = ref ? Math.max(...r.vm.map((v, i) => Math.abs(v - ref.vm[i]))) : 0;
+      rows.push(`<tr><td class="l"><span style="color:${colors[me]}">●</span> ${t(me)}</td><td>${r.iterations}</td><td>${dt.toFixed(1)}</td><td>${r.history[r.history.length - 1].toExponential(1)}</td><td>${dv.toExponential(1)}</td></tr>`);
+      series.push({ name: t(me), pts: r.history.map((e, i) => [i + 1, Math.max(e, 1e-16)]), color: colors[me] });
+    } else rows.push(`<tr><td class="l"><span style="color:${colors[me]}">●</span> ${t(me)}</td><td colspan="4" class="l">${t('m_fail')}: ${esc(whyText(err))}</td></tr>`);
+  });
+  return `<p class="note">${t('m_intro')}</p><div class="grid2"><div>${mkTable([t('method'), t('m_iter'), t('m_time'), t('m_final'), t('m_dv')], rows)}</div><div><h3>${t('m_chart')}</h3>${series.length ? chart({ series, xlog: true, ylog: true, xlabel: t('m_x'), ylabel: t('m_y'), w: 560, h: 300 }) : ''}</div></div>`;
+}
+
+function n1HTML() {
+  const m = S.model;
+  const base = S.lam === 1 && !S.outage ? m : cloneModel(m);
+  const data = nMinus1(scenarioBase(), { vmin: S.n1.vmin, vmax: S.n1.vmax, method: S.method, qLimits: S.qLimits });
+  S.n1.data = data;
+  const ok = data.filter(d => d.status === 'ok').length, bad = data.filter(d => d.status === 'violations').length, ng = data.length - ok - bad;
+  const hasRate = m.branches.some(b => b.rate > 0);
+  const nameOf = d => (d.kind === 'line' ? t('n1_line', { x: esc(d.element) }) : t('n1_gen', { x: esc(d.element) }));
+  const rows = data.map((d, i) => `<tr class="click" data-n1="${i}"><td class="l">${nameOf(d)}</td><td class="l"><span class="chip ${d.status}">${t('n1_' + d.status)}</span></td><td>${d.vmin === null ? '-' : f(d.vmin, 4) + ' (' + esc(d.vminBus) + ')'}</td><td>${d.loss === null ? '-' : f(d.loss, 2)}</td><td class="l">${d.violations.map(v => esc(v.bus) + ' ' + f(v.v, 3)).concat(d.overloads.map(o => esc(o.line) + ' ' + o.pct.toFixed(0) + '%')).join(', ')}</td><td><button data-show="${i}">${t('n1_show')}</button></td></tr>`);
+  return `<p class="note">${t('n1_intro', { rated: hasRate ? t('n1_rated') : '' })}</p>` +
+    `<div class="steps"><label>${t('n1_vmin')} <input type="number" id="n1-vmin" step="0.01" value="${S.n1.vmin}" style="width:80px"></label><label>${t('n1_vmax')} <input type="number" id="n1-vmax" step="0.01" value="${S.n1.vmax}" style="width:80px"></label><b>${t('n1_summary', { ok, n: data.length, bad, ng })}</b></div>` +
+    mkTable([t('n1_elem'), t('n1_status'), t('n1_lowest'), t('col_loss'), t('n1_viol'), ''], rows, { left: [0, 1, 4] });
+}
+function scenarioBase() { // model with the load multiplier applied but no outage
+  const m = cloneModel(S.model);
+  if (S.lam !== 1) m.buses.forEach(b => { b.pd *= S.lam; b.qd *= S.lam; if (S.lamGen && b.type === 'pv') b.pg *= S.lam; });
+  return m;
+}
+
+function pvHTML() {
+  const m = scenarioBase();
+  if (S.outage) { if (S.outage.kind === 'line') m.branches[S.outage.index].on = false; else m.buses[S.outage.index].genOn = false; }
+  let cur;
+  try { cur = loadingMargin(m, { method: S.method, scaleGeneration: S.lamGen }); } catch (e) { return `<p class="note">${t('fail', { why: esc(whyText(String(e.message))) })}</p>`; }
+  S.pv = cur;
+  const pqIdx = m.buses.map((b, i) => i).filter(i => m.buses[i].type === 'pq');
+  if (S.pvBus === null || !m.buses[S.pvBus]) {
+    let worst = pqIdx[0] || 0; const last = cur.points[cur.points.length - 1].vm;
+    pqIdx.forEach(i => { if (last[i] < last[worst]) worst = i; });
+    S.pvBus = worst;
+  }
+  const i = S.pvBus, pts = cur.points.map(p => [p.lambda * cur.baseLoad, p.vm[i]]);
+  const nose = pts[pts.length - 1];
+  const sel = m.buses.map((b, j) => `<option value="${j}" ${j === i ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+  return `<p class="note">${t('pv_intro')}</p><div class="steps"><label>${t('pv_bus')} <select id="pv-bus">${sel}</select></label><b>${t('pv_margin', { lam: cur.maxLambda.toFixed(3), mw: (cur.maxLambda * cur.baseLoad).toFixed(1) })}</b></div>` +
+    chart({ series: [{ pts, color: '#38bdf8', dots: true }], xlabel: t('pv_x'), ylabel: t('pv_y'), w: 720, h: 340, marks: [{ x: pts[0][0], y: pts[0][1], color: '#a3e635', label: t('pv_base') }, { x: nose[0], y: nose[1], color: '#f87171', label: 'λ = ' + cur.maxLambda.toFixed(3) }] }) + `<p class="note">${t('pv_note')}</p>`;
+}
+
+let tabTimer = null;
+function renderTab() {
+  const body = $('#tabbody');
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  if (S.tab !== 'step' && S.playing) stopPlay();
+  const heavy = S.tab === 'n1' || S.tab === 'pv' || S.tab === 'methods';
+  const draw = () => {
+    if (S.err && S.tab !== 'results') { body.innerHTML = `<p class="note">${t('fail', { why: esc(whyText(S.err)) })}</p>`; return; }
+    const sc = body.scrollTop;
+    if (S.tab === 'results') body.innerHTML = resultsHTML(S.res, S.scn, false);
+    else if (S.tab === 'step') { body.innerHTML = stepHTML(); bindStep(); renderDiagram($('#diagram')); }
+    else if (S.tab === 'methods') body.innerHTML = methodsHTML();
+    else if (S.tab === 'n1') { body.innerHTML = n1HTML(); bindN1(); }
+    else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
+    body.scrollTop = sc;
+  };
+  clearTimeout(tabTimer);
+  if (heavy) tabTimer = setTimeout(draw, 120); else draw();
+}
+function bindStep() {
+  const N = S.stepRes ? S.stepRes.trace.length - 1 : 0;
+  const go = k => { S.stepIter = Math.max(0, Math.min(N, k)); renderTab(); };
+  $('#st-prev').onclick = () => { stopPlay(); go(S.stepIter - 1); };
+  $('#st-next').onclick = () => { stopPlay(); go(S.stepIter + 1); };
+  $('#st-range').oninput = e => { stopPlay(); go(+e.target.value); };
+  $('#st-play').onclick = () => { if (S.playing) { stopPlay(); renderTab(); return; } if (S.stepIter >= N) S.stepIter = 0; S.playing = setInterval(() => { if (S.stepIter >= N) { stopPlay(); renderTab(); return; } S.stepIter++; renderTab(); }, 900); renderTab(); };
+}
+function stopPlay() { if (S.playing) { clearInterval(S.playing); S.playing = null; } }
+function bindN1() {
+  const upd = () => { const a = parseFloat($('#n1-vmin').value), b = parseFloat($('#n1-vmax').value); if (a > 0 && b > a) { S.n1.vmin = a; S.n1.vmax = b; renderTab(); renderBanner(); renderDiagram($('#diagram')); } };
+  $('#n1-vmin').onchange = upd; $('#n1-vmax').onchange = upd;
+  document.querySelectorAll('[data-show]').forEach(bt => bt.onclick = e => {
+    e.stopPropagation(); const d = S.n1.data[+bt.dataset.show];
+    if (d.status === 'islanded' || d.status === 'no_convergence') { S.outage = { kind: d.kind, index: d.index }; recompute(); return; }
+    S.outage = { kind: d.kind, index: d.index }; recompute();
+  });
+}
+
+// ---------- import / export ----------
+function download(name, mime, data) {
+  const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function exportCSV() {
+  const R = S.res, m = S.scn; if (!R) return;
+  const q = s => '"' + String(s).replace(/"/g, '""') + '"';
+  let c = 'bus,type,vm_pu,angle_deg,p_gen_mw,q_gen_mvar,p_load_mw,q_load_mvar\n';
+  m.buses.forEach((b, i) => { c += [q(b.name), b.type, R.vm[i].toFixed(6), R.va[i].toFixed(5), R.pGen[i].toFixed(4), R.qGen[i].toFixed(4), b.pd, b.qd].join(',') + '\n'; });
+  c += '\nfrom,to,in_service,p_from_mw,q_from_mvar,p_to_mw,q_to_mvar,loss_mw,s_mva\n';
+  m.branches.forEach((br, k) => { const fl = R.flows[k]; c += [q(m.buses[br.from].name), q(m.buses[br.to].name), br.on ? 1 : 0, fl.pf.toFixed(4), fl.qf.toFixed(4), fl.pt.toFixed(4), fl.qt.toFixed(4), fl.loss.toFixed(5), fl.s.toFixed(3)].join(',') + '\n'; });
+  download('loadflow_results.csv', 'text/csv', c);
+}
+function exportPNG() {
+  const svg = $('#diagram').cloneNode(true);
+  svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); svg.setAttribute('width', 2000); svg.setAttribute('height', 1240);
+  const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); bg.setAttribute('width', 1000); bg.setAttribute('height', 620); bg.setAttribute('fill', '#0a1122'); svg.insertBefore(bg, svg.firstChild);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
+  const img = new Image();
+  img.onload = () => { const c = document.createElement('canvas'); c.width = 2000; c.height = 1240; c.getContext('2d').drawImage(img, 0, 0); c.toBlob(b => download('one_line_diagram.png', 'image/png', b)); URL.revokeObjectURL(url); };
+  img.src = url;
+}
+function exportPDF() {
+  const R = S.res; const rep = $('#report');
+  const holder = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); holder.setAttribute('viewBox', '0 0 1000 620');
+  renderDiagram(holder, 'light', false);
+  let h = `<h1>${t('report_title')}</h1><p>${t('report_case')}: <b>${esc(S.model.name)}</b> · ${t('method')}: ${t(S.method)} · ${t('report_date')}: ${new Date().toISOString().slice(0, 10)}${S.lam !== 1 ? ' · ' + t('load_mult') + ' ' + S.lam.toFixed(2) + '×' : ''}</p>`;
+  h += `<p>${S.err ? esc(t('fail', { why: whyText(S.err) })) : t('conv', { n: R.iterations, m: t(S.method), e: R.history[R.history.length - 1].toExponential(1) }) + ' · ' + t('losses') + ' ' + f(R.totalLoss, 3) + ' MW'}</p>`;
+  h += `<svg viewBox="0 0 1000 620">${holder.innerHTML}</svg>`;
+  h += resultsHTML(R, S.scn, true).replace(/<div class="grid2">|<\/div><\/div>/g, m => (m === '</div></div>' ? '</div>' : '')).replace(/<h3>/g, '<h2>');
+  if (S.n1.data) h += `<h2>N-1</h2><p>${t('n1_summary', { ok: S.n1.data.filter(d => d.status === 'ok').length, n: S.n1.data.length, bad: S.n1.data.filter(d => d.status === 'violations').length, ng: S.n1.data.filter(d => d.status !== 'ok' && d.status !== 'violations').length })}</p>`;
+  h += `<h2>${t('sources')}</h2><p>${t('source_text')}</p><p>github.com/iliasskjaja/newton-raphson-load-flow</p>`;
+  rep.innerHTML = h;
+  setTimeout(() => window.print(), 50);
+}
+async function importFile(file) {
+  const text = await file.text();
+  try {
+    let m;
+    if (file.name.toLowerCase().endsWith('.m')) m = parseMatpower(text, file.name.replace(/\.m$/i, ''));
+    else m = modelFromCase(JSON.parse(text));
+    layoutIfMissing(m);
+    setModel(m, 'custom');
+  } catch (e) { alert('Import failed: ' + e.message); }
+}
+
+// ---------- case loading ----------
+async function loadCase(name) {
+  if (!S.cases[name]) {
+    const r = await fetch(`cases/${name}.json`); S.cases[name] = await r.json();
+  }
+  const m = modelFromCase(S.cases[name]);
+  layoutIfMissing(m);
+  setModel(m, name);
+}
+function setModel(m, name) {
+  S.model = m; S.caseName = name; S.sel = null; S.outage = null; S.lam = 1; $('#lam').value = 1; $('#lam-val').textContent = '1.00';
+  S.n1.vmin = m.vmin || 0.95; S.n1.vmax = m.vmax || 1.05;
+  S.hist = [snapshot()]; S.histIdx = 0; S.pvBus = null; S.stepIter = 0; stopPlay();
+  S.flows = m.buses.length <= 14; $('#o-flows').checked = S.flows;
+  if (![...$('#sel-case').options].some(o => o.value === name)) { const o = document.createElement('option'); o.value = name; o.textContent = m.name || name; $('#sel-case').appendChild(o); }
+  $('#sel-case').value = name; updateUndo(); recompute();
+}
+
+// ---------- chrome ----------
+function renderChrome() {
+  document.documentElement.lang = S.lang;
+  $('#h-title').textContent = t('title'); $('#h-sub').textContent = t('subtitle');
+  $('#sel-case').previousSibling.textContent = t('case');
+  $('#lbl-method').firstChild.textContent = t('method');
+  $('#lbl-qlim').textContent = t('qlim'); $('#btn-lang').textContent = t('lang');
+  $('#btn-import').textContent = t('import'); $('#btn-export').textContent = t('export_json').split(' ')[0] === 'Export' ? 'Export ▾' : 'Exporter ▾';
+  const ex = { json: 'export_json', csv: 'export_csv', png: 'export_png', pdf: 'export_pdf' };
+  document.querySelectorAll('[data-exp]').forEach(b => { b.textContent = t(ex[b.dataset.exp]); });
+  const tl = { select: 'tool_select', bus: 'tool_bus', line: 'tool_line', del: 'tool_del' };
+  document.querySelectorAll('#tools button').forEach(b => { b.textContent = t(tl[b.dataset.tool]); });
+  $('#btn-undo').textContent = '↶ ' + t('undo'); $('#btn-redo').textContent = '↷ ' + t('redo'); $('#btn-layout').textContent = t('layout');
+  $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
+  $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
+  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', pv: 'tab_pv' };
+  document.querySelectorAll('#tabs button').forEach(b => { b.textContent = t(tabs[b.dataset.tab]); });
+  $('#f-1').textContent = t('footer'); $('#f-2').textContent = t('footer2'); $('#f-3').textContent = t('source_text');
+  const mo = $('#sel-method'); mo.innerHTML = METHODS.map(me => `<option value="${me}" ${me === S.method ? 'selected' : ''}>${t(me)}</option>`).join('');
+}
+function renderAll() {
+  renderBanner(); renderDiagram($('#diagram')); renderLegend();
+  const active = document.activeElement;
+  const keep = active && active.dataset && active.dataset.f ? { f: active.dataset.f, pos: active.selectionStart } : null;
+  renderInspector();
+  if (keep) { const el = document.querySelector(`#inspector [data-f="${keep.f}"]`); if (el) { el.focus(); try { el.setSelectionRange(keep.pos, keep.pos); } catch (e) { /* number inputs */ } } }
+  renderTab();
+}
+
+function init() {
+  const sel = $('#sel-case');
+  sel.innerHTML = CASES.map(([k, n]) => `<option value="${k}">${n}</option>`).join('');
+  const blank = document.createElement('option'); blank.value = '__blank'; blank.textContent = ''; sel.appendChild(blank);
+  renderChrome();
+  sel.onchange = () => {
+    if (sel.value === '__blank') { const m = { name: t('new_case'), source: '', baseMVA: 100, buses: [{ id: 1, name: '1', type: 'swing', pd: 0, qd: 0, gs: 0, bs: 0, vm: 1.0, va: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: 300, y: 300 }], branches: [] }; setModel(m, 'blank'); } else loadCase(sel.value);
+  };
+  blank.textContent = ''; blank.remove(); const nb = document.createElement('option'); nb.value = '__blank'; nb.id = 'opt-blank'; sel.appendChild(nb); nb.textContent = '+ ' + t('new_case');
+  $('#sel-method').onchange = e => { S.method = e.target.value; recompute(); };
+  $('#chk-qlim').onchange = e => { S.qLimits = e.target.checked; recompute(); };
+  $('#btn-lang').onclick = () => { S.lang = S.lang === 'fr' ? 'en' : 'fr'; localStorage.setItem('nr-lang', S.lang); renderChrome(); $('#opt-blank').textContent = '+ ' + t('new_case'); renderAll(); };
+  document.querySelectorAll('#tools button').forEach(b => b.onclick = () => { S.tool = b.dataset.tool; updateTools(); renderDiagram($('#diagram')); });
+  $('#btn-undo').onclick = () => undoRedo(-1); $('#btn-redo').onclick = () => undoRedo(1);
+  $('#btn-layout').onclick = () => { autoLayout(S.model, false); pushHistory(); recompute(); };
+  $('#o-flows').onchange = e => { S.flows = e.target.checked; renderDiagram($('#diagram')); };
+  $('#o-angles').onchange = e => { S.angles = e.target.checked; renderDiagram($('#diagram')); };
+  $('#o-names').onchange = e => { S.names = e.target.checked; renderDiagram($('#diagram')); };
+  $('#lam').oninput = e => { S.lam = +e.target.value; $('#lam-val').textContent = S.lam.toFixed(2); recompute(); };
+  $('#lam-gen').onchange = e => { S.lamGen = e.target.checked; recompute(); };
+  $('#lam-reset').onclick = () => { S.lam = 1; $('#lam').value = 1; $('#lam-val').textContent = '1.00'; recompute(); };
+  $('#btn-import').onclick = () => $('#file-in').click();
+  $('#file-in').onchange = e => { if (e.target.files[0]) importFile(e.target.files[0]); e.target.value = ''; };
+  $('#btn-export').onclick = e => { e.stopPropagation(); const d = $('#dd-export'); d.hidden = !d.hidden; };
+  document.addEventListener('click', () => { $('#dd-export').hidden = true; });
+  document.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => {
+    const k = b.dataset.exp;
+    if (k === 'json') download('network_case.json', 'application/json', JSON.stringify(modelToCase(S.model), null, 1));
+    else if (k === 'csv') exportCSV(); else if (k === 'png') exportPNG(); else exportPDF();
+  });
+  $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.tab = b.dataset.tab; renderTab(); renderDiagram($('#diagram')); };
+  document.addEventListener('keydown', e => {
+    if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoRedo(e.shiftKey ? 1 : -1); }
+    else if (e.key === 'Delete' || e.key === 'Backspace') deleteSel();
+    else if (e.key === 'Escape') { S.tool = 'select'; S.pending = null; updateTools(); renderDiagram($('#diagram')); }
+  });
+  initDiagram();
+  const q = new URLSearchParams(location.search);
+  if (q.get('lang')) { S.lang = q.get('lang') === 'fr' ? 'fr' : 'en'; renderChrome(); }
+  if (q.get('tab')) S.tab = q.get('tab');
+  if (q.get('method') && METHODS.includes(q.get('method'))) { S.method = q.get('method'); renderChrome(); }
+  loadCase(q.get('case') || 'ieee14').then(() => {
+    if (q.get('lam')) { S.lam = +q.get('lam'); $('#lam').value = S.lam; $('#lam-val').textContent = S.lam.toFixed(2); recompute(); }
+  });
+  window.__S = S; // for tests and debugging in the console
+}
+init();

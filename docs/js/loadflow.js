@@ -4,6 +4,7 @@
 //   {name, baseMVA, buses:[{id,name,type:'swing'|'pv'|'pq',pd,qd,gs,bs,vm,va,pg,qg,qmin,qmax,genOn,x,y}],
 //    branches:[{from,to,r,x,b,tap,shift,on,rate}]}   (from/to are bus indices; pd,qd,gs,bs,pg,qg in MW / Mvar)
 
+export const defaults = { flat: false };
 export const METHODS = ['newton', 'fast_decoupled', 'gauss_seidel'];
 
 export function cloneModel(m) { return JSON.parse(JSON.stringify(m)); }
@@ -46,7 +47,7 @@ export function modelFromCase(d) {
       tap: br.tap || 1, shift: br.shift || 0, on: br.status === undefined ? true : !!br.status, rate: br.rate || 0,
     };
   });
-  return { name: d.name || '', source: d.source || '', baseMVA, buses, branches };
+  return { name: d.name || '', source: d.source || '', baseMVA, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches };
 }
 
 export function modelToCase(m) {
@@ -67,7 +68,7 @@ export function modelToCase(m) {
     from: m.buses[br.from].id, to: m.buses[br.to].id, r: br.r, x: br.x, b: br.b, tap: br.tap, shift: br.shift,
     rate: br.rate, status: br.on ? 1 : 0,
   }));
-  return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: 1, unit: 'pu', buses, gens, branches };
+  return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches: branches, gens };
 }
 
 // Minimal MATPOWER .m reader (bus, gen, branch matrices, baseMVA)
@@ -341,7 +342,7 @@ export function branchFlows(m, vm, vaDeg) {
 }
 
 export function solve(m, opts = {}) {
-  const o = Object.assign({ method: 'newton', tol: 1e-8, flat: false, qLimits: false, maxOuter: 20 }, opts);
+  const o = Object.assign({ method: 'newton', tol: 1e-8, flat: defaults.flat, qLimits: false, maxOuter: 20 }, opts);
   if (o.maxIter === undefined) o.maxIter = { newton: 30, fast_decoupled: 100, gauss_seidel: 20000 }[o.method];
   validate(m);
   const kinds = m.buses.map(b => (b.type === 'swing' ? 'swing' : (b.type === 'pv' && b.genOn ? 'pv' : 'pq')));
@@ -370,9 +371,15 @@ export function solve(m, opts = {}) {
 }
 
 // ---------- studies ----------
-export function nMinus1(m, { vmin = 0.95, vmax = 1.05, method = 'newton', generators = true, qLimits = false } = {}) {
+export function nMinus1(m, { vmin = m.vmin || 0.95, vmax = m.vmax || 1.05, method = 'newton', generators = true, qLimits = false } = {}) {
   const out = [];
   const cases = [];
+  // buses that already violate the limits in the intact network are not counted again in each outage
+  const pre = new Set();
+  try {
+    const r0 = solve(m, { method, qLimits });
+    m.buses.forEach((b, i) => { const reg = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(i in r0.qLimited)); if (!reg && (r0.vm[i] < vmin || r0.vm[i] > vmax)) pre.add(i); });
+  } catch (e) { /* base case without solution: nothing to exclude */ }
   m.branches.forEach((br, k) => { if (br.on) cases.push(['line', k]); });
   if (generators) m.buses.forEach((b, i) => { if (b.type === 'pv' && b.genOn && b.pg > 0) cases.push(['generator', i]); });
   for (const [kind, idx] of cases) {
@@ -390,7 +397,7 @@ export function nMinus1(m, { vmin = 0.95, vmax = 1.05, method = 'newton', genera
     c.vmin = r.vm[lo]; c.vminBus = m.buses[lo].name;
     m.buses.forEach((b, i) => {
       const regulated = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(i in r.qLimited));
-      if (regulated) return;
+      if (regulated || pre.has(i)) return;
       if (r.vm[i] < vmin || r.vm[i] > vmax) c.violations.push({ bus: b.name, v: r.vm[i] });
     });
     m2.branches.forEach((br, k) => { if (br.on && br.rate > 0 && r.flows[k].s > br.rate) c.overloads.push({ line: m.buses[br.from].name + '-' + m.buses[br.to].name, pct: 100 * r.flows[k].s / br.rate }); });

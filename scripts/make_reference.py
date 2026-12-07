@@ -14,6 +14,8 @@ for case in ("three_bus", "ieee14", "ieee30"):
     for method in ("newton", "fast_decoupled", "gauss_seidel"):
         r = solve(net, method=method)
         entry[method] = {"vm": r.vm.tolist(), "va": r.va_deg.tolist(), "loss": r.total_loss_mw, "iterations": r.iterations}
+    r = solve(net, flat_start=True)
+    entry["flat"] = {"vm": r.vm.tolist(), "iterations": r.iterations, "history": r.mismatch_history}
     r = solve(net, enforce_q_limits=True)
     entry["qlim"] = {"vm": r.vm.tolist(), "limited": sorted(r.q_limited.items())}
     entry["flows_p_from"] = solve(net).branch_p_from_mw.tolist()

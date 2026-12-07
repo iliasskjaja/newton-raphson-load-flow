@@ -1,7 +1,7 @@
 [project]
 name = "newton-loadflow"
-version = "1.0.0"
-description = "Newton-Raphson AC load flow solver written from scratch with NumPy, validated against pandapower"
+version = "2.0.0"
+description = "AC load flow (Newton-Raphson, fast decoupled, Gauss-Seidel) with N-1 and loading margin, written from scratch with NumPy and checked against pandapower"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
