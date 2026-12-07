@@ -104,3 +104,25 @@ export function itemsInRect(m, x0, y0, x1, y1) {
   m.branches.forEach((b, i) => { if (inside.has(b.from) && inside.has(b.to)) out.push({ type: 'br', i }); });
   return out;
 }
+
+// ETAP-style categories. A load category sets % loading; a generator category stores its own
+// %V, angle, MW and Mvar limits and loads them into the generator when selected.
+export function setLoadCategory(l, name) {
+  if (!l.cats) l.cats = {};
+  l.cat = name;
+  l.pct = l.cats[name] !== undefined ? l.cats[name] : 100;
+}
+export function setLoadPct(l, pct) {
+  l.pct = pct;
+  if (l.cat) { if (!l.cats) l.cats = {}; l.cats[l.cat] = pct; }
+}
+export function setGenCategory(g, name) {
+  if (!g.cats) g.cats = {};
+  g.cat = name;
+  const c = g.cats[name];
+  if (c) { g.v = c.v; g.angle = c.angle; g.p = c.p; g.qmin = c.qmin; g.qmax = c.qmax; }
+  else g.cats[name] = { v: g.v, angle: g.angle, p: g.p, qmin: g.qmin, qmax: g.qmax };
+}
+export function saveGenCategory(g) {
+  if (g.cat) { if (!g.cats) g.cats = {}; g.cats[g.cat] = { v: g.v, angle: g.angle, p: g.p, qmin: g.qmin, qmax: g.qmax }; }
+}

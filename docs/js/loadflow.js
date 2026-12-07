@@ -26,7 +26,7 @@ export function modelFromCase(d) {
   });
   const gens = [], loads = [], shunts = [];
   // loads and shunts: explicit element lists win, otherwise one element per bus from the bus columns
-  if (d.loads) d.loads.forEach(l => loads.push({ bus: idx[l.bus], name: l.name || ('L' + (loads.length + 1)), off: l.off, p: l.p || 0, q: l.q || 0, on: l.status === undefined ? true : !!l.status, cp: l.cp === undefined ? 1 : l.cp, ci: l.ci || 0, cz: l.cz || 0 }));
+  if (d.loads) d.loads.forEach(l => loads.push({ bus: idx[l.bus], name: l.name || ('L' + (loads.length + 1)), off: l.off, p: l.p || 0, q: l.q || 0, on: l.status === undefined ? true : !!l.status, cp: l.cp === undefined ? 1 : l.cp, ci: l.ci || 0, cz: l.cz || 0, pct: l.pct, cat: l.cat, cats: l.cats }));
   else d.buses.forEach((bd, i) => { if (bd.pd || bd.qd) loads.push({ bus: i, name: 'L' + (loads.length + 1), p: bd.pd || 0, q: bd.qd || 0, on: true, cp: 1, ci: 0, cz: 0 }); });
   if (d.shunts) d.shunts.forEach(h => shunts.push({ bus: idx[h.bus], name: h.name || ('Sh' + (shunts.length + 1)), g: h.g || 0, b: h.b || 0, off: h.off, on: h.status === undefined ? true : !!h.status }));
   else d.buses.forEach((bd, i) => { if (bd.gs || bd.bs) shunts.push({ bus: i, name: 'Sh' + (shunts.length + 1), g: bd.gs || 0, b: bd.bs || 0, on: true }); });
@@ -39,7 +39,7 @@ export function modelFromCase(d) {
     gens.push({
       bus: i, name: g.name || ('G' + (gens.length + 1)), mode, p: g.pg || 0, q: g.qg || 0, v: g.vg !== undefined ? g.vg : buses[i].vm, angle: g.angle !== undefined ? g.angle : buses[i].va,
       qmin: g.qmin !== undefined ? g.qmin : null, qmax: g.qmax !== undefined ? g.qmax : null, on: g.status === undefined ? true : !!g.status,
-      off: g.off, sk: g.sk, mva: g.mva, xdpp: g.xdpp, rx: g.rx, x0x: g.x0x, grounded: g.grounded,
+      off: g.off, cat: g.cat, cats: g.cats, sk: g.sk, mva: g.mva, xdpp: g.xdpp, rx: g.rx, x0x: g.x0x, grounded: g.grounded,
     });
   });
   const branches = d.branches.map(br => {
@@ -64,6 +64,9 @@ export function modelFromCase(d) {
 // Sum the generator, load and shunt elements into the bus fields the solver reads. Pure: returns a new model.
 // Load models: a load has p, q (MW, Mvar at 1 pu voltage) and fractions cp, ci, cz (constant power, current, impedance; default 1, 0, 0).
 // Constant power goes to the bus injection, constant impedance becomes a shunt, constant current is p*V, q*V (V = bus voltage in vm).
+export const GEN_CATS = ['Design', 'Normal', 'Shutdown', 'Emergency', 'Standby', 'Startup'];
+export const LOAD_CATS = ['Design', 'Normal', 'Brake', 'Winter Load', 'Summer Load', 'FL Reject', 'Emergency', 'Shutdown', 'Accident', 'Backup'];
+export const loadPct = l => (l.pct === undefined ? 1 : l.pct / 100);
 export const loadShares = l => ({ cp: l.cp === undefined ? 1 : l.cp, ci: l.ci || 0, cz: l.cz || 0 });
 export function flatten(m, vm = null) {
   if (!m.gens) return m;
@@ -71,8 +74,9 @@ export function flatten(m, vm = null) {
   (m.loads || []).forEach(l => {
     if (!l.on || !buses[l.bus]) return;
     const { cp, ci, cz } = loadShares(l), v = vm ? vm[l.bus] : 1, b = buses[l.bus];
-    b.pd += l.p * (cp + ci * v); b.qd += l.q * (cp + ci * v);
-    if (cz) { b.gs += l.p * cz; b.bs -= l.q * cz; }
+    const k = loadPct(l);
+    b.pd += l.p * k * (cp + ci * v); b.qd += l.q * k * (cp + ci * v);
+    if (cz) { b.gs += l.p * k * cz; b.bs -= l.q * k * cz; }
   });
   (m.shunts || []).forEach(h => { if (h.on && buses[h.bus]) { buses[h.bus].gs += h.g; buses[h.bus].bs += h.b; } });
   const per = buses.map(() => []);
@@ -104,10 +108,10 @@ export function modelToCase(m0) {
   const gens = (m0.gens || []).map(g => {
     const o = { bus: id(g.bus), name: g.name, mode: g.mode, pg: g.p, qg: g.q, vg: g.v, angle: g.angle, status: g.on ? 1 : 0 };
     if (Number.isFinite(g.qmax)) { o.qmax = g.qmax; o.qmin = g.qmin; }
-    ['sk', 'mva', 'xdpp', 'rx', 'x0x', 'grounded', 'off'].forEach(k => { if (g[k] !== undefined) o[k] = g[k]; });
+    ['sk', 'mva', 'xdpp', 'rx', 'x0x', 'grounded', 'off', 'cat', 'cats'].forEach(k => { if (g[k] !== undefined) o[k] = g[k]; });
     return o;
   });
-  const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, off: l.off, p: l.p, q: l.q, status: l.on ? 1 : 0, cp: loadShares(l).cp, ci: loadShares(l).ci, cz: loadShares(l).cz }));
+  const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, off: l.off, p: l.p, q: l.q, status: l.on ? 1 : 0, cp: loadShares(l).cp, ci: loadShares(l).ci, cz: loadShares(l).cz, pct: l.pct, cat: l.cat, cats: l.cats }));
   const shunts = (m0.shunts || []).map(h => ({ bus: id(h.bus), name: h.name, g: h.g, b: h.b, off: h.off, status: h.on ? 1 : 0 }));
   const branches = m.branches.map(br => {
     const o = { from: id(br.from), to: id(br.to), r: br.r, x: br.x, b: br.b, tap: br.tap, shift: br.shift, rate: br.rate, status: br.on ? 1 : 0 };
@@ -412,8 +416,8 @@ export function solve(m0, opts = {}) {
   }
   res.model = m;
   res.loadP = res.vm.map(() => 0); res.loadQ = res.vm.map(() => 0);
-  (m0.loads || []).forEach(l => { if (!l.on) return; const { cp, ci, cz } = loadShares(l), v = res.vm[l.bus], k = cp + ci * v + cz * v * v; res.loadP[l.bus] += l.p * k; res.loadQ[l.bus] += l.q * k; });
-  if (m0.loads) res.totalLoad = m0.loads.reduce((a, l) => { if (!l.on) return a; const { cp, ci, cz } = loadShares(l), v = res.vm[l.bus]; return a + l.p * (cp + ci * v + cz * v * v); }, 0);
+  (m0.loads || []).forEach(l => { if (!l.on) return; const { cp, ci, cz } = loadShares(l), v = res.vm[l.bus], k = cp + ci * v + cz * v * v; const pc = loadPct(l); res.loadP[l.bus] += l.p * pc * k; res.loadQ[l.bus] += l.q * pc * k; });
+  if (m0.loads) res.totalLoad = m0.loads.reduce((a, l) => { if (!l.on) return a; const { cp, ci, cz } = loadShares(l), v = res.vm[l.bus]; return a + l.p * loadPct(l) * (cp + ci * v + cz * v * v); }, 0);
   return res;
 }
 

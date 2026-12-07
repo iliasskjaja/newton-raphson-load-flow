@@ -1,7 +1,8 @@
 import {
+  GEN_CATS, LOAD_CATS,
   METHODS, cloneModel, modelFromCase, modelToCase, parseMatpower, buildYbus, solve, defaults, branchFlows, nMinus1, loadingMargin, islands, flatten, scaleModel, loadShares,
 } from './loadflow.js';
-import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf } from './edit.js';
+import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf, setGenCategory, saveGenCategory, setLoadCategory, setLoadPct } from './edit.js';
 import { STR } from './i18n.js';
 import { shortCircuit } from './shortcircuit.js';
 
@@ -358,7 +359,7 @@ function renderInspector() {
   } else if (it && it.type === 'gen') {
     const g = m.gens[it.i];
     h += `<h2>${t('selected_gen', { n: esc(g.name) })}</h2>` + fld(t('name'), 'name', g.name, 'text') + selectFld(t('attach'), 'bus', busOpts, g.bus) +
-      selectFld(t('mode'), 'mode', [['slack', t('mode_slack')], ['pv', t('mode_pv')], ['pq', t('mode_pq')]], g.mode) + chk(t('status'), 'on', g.on);
+      selectFld(t('mode'), 'mode', [['slack', t('mode_slack')], ['pv', t('mode_pv')], ['pq', t('mode_pq')]], g.mode) + selectFld(t('category'), 'gcat', [['', '-']].concat(GEN_CATS.map(c => [c, c])), g.cat || '') + chk(t('status'), 'on', g.on);
     if (g.mode !== 'slack') h += fld(t('p_mw'), 'p', g.p);
     if (g.mode === 'pq') h += fld(t('q_mvar'), 'q', g.q);
     if (g.mode !== 'pq') h += fld(t('v_set'), 'v', +Number(g.v).toFixed(5)) + fld('%V', 'v_pct', +(g.v * 100).toFixed(3));
@@ -376,7 +377,7 @@ function renderInspector() {
     h += actions();
   } else if (it && it.type === 'load') {
     const l = m.loads[it.i];
-    h += `<h2>${t('selected_load', { n: esc(l.name) })}</h2>` + fld(t('name'), 'name', l.name, 'text') + selectFld(t('attach'), 'bus', busOpts, l.bus) + chk(t('status'), 'on', l.on) + fld(t('p_mw') + ' ' + t('at_1pu'), 'p', l.p) + fld(t('q_mvar') + ' ' + t('at_1pu'), 'q', l.q);
+    h += `<h2>${t('selected_load', { n: esc(l.name) })}</h2>` + fld(t('name'), 'name', l.name, 'text') + selectFld(t('attach'), 'bus', busOpts, l.bus) + chk(t('status'), 'on', l.on) + fld(t('p_mw') + ' ' + t('at_1pu'), 'p', l.p) + fld(t('q_mvar') + ' ' + t('at_1pu'), 'q', l.q) + selectFld(t('category'), 'lcat', [['', '-']].concat(LOAD_CATS.map(c => [c, c])), l.cat || '') + fld(t('pct_loading'), 'pct', l.pct === undefined ? 100 : l.pct);
     const Sl = Math.hypot(l.p, l.q), pf = Sl > 0 ? l.p / Sl : 1;
     h += fld('S (MVA)', 's_mva', +Sl.toPrecision(5)) + fld('PF', 'pf', +pf.toPrecision(5)) + selectFld(t('pf_type'), 'pf_type', [['lag', t('lagging')], ['lead', t('leading')]], l.q < 0 ? 'lead' : 'lag') + fld('I (A)', 'i_a', +(Sl / (Math.sqrt(3) * (m.baseKV || 1)) * 1000).toPrecision(5));
     const lm = loadModelOf(l);
@@ -484,6 +485,9 @@ function applyField(inp, doCommit) {
     const tot = tgt[o[0]] + tgt[o[1]];
     if (tot > 0) { tgt[o[0]] = tgt[o[0]] / tot * Math.max(0, rest); tgt[o[1]] = tgt[o[1]] / tot * Math.max(0, rest); } else { tgt[o[0]] = Math.max(0, rest); }
   } else if (key === 'kind') { if (val === 'trafo') tgt.kind = 'trafo'; else delete tgt.kind; doCommit = true; }
+  else if (key === 'gcat') { if (val) setGenCategory(tgt, val); else delete tgt.cat; doCommit = true; }
+  else if (key === 'lcat') { if (val) setLoadCategory(tgt, val); else delete tgt.cat; doCommit = true; }
+  else if (key === 'pct') { if (val < 0) return; setLoadPct(tgt, val); }
   else if (key === 'mode') {
     if (val === 'slack') m.gens.forEach(g => { if (g.mode === 'slack') g.mode = 'pv'; });
     tgt.mode = val; doCommit = true;
@@ -513,6 +517,7 @@ function applyField(inp, doCommit) {
     if (key === 'r_ohm') tgt.r = val / zb; else if (key === 'x_ohm') tgt.x = val / zb; else tgt.b = val * 1e-6 * zb;
   } else if (key === 'tap' && val === 0) return;
   else tgt[key] = val;
+  if (it.type === 'gen' && key !== 'gcat') saveGenCategory(tgt);
   if (doCommit) pushHistory();
   recompute();
 }

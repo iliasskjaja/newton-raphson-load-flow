@@ -214,3 +214,21 @@ test('layout details survive export and import: component offsets, label offsets
   const dup = duplicateItems(m, [{ type: 'bus', i: 2 }]); // copies must not share the offset arrays
   m.buses[dup[0].i].lab[0] = 99; assert.equal(m.buses[2].lab[0], 12);
 });
+
+test('load categories scale the load and survive export; generator categories keep their own values', async () => {
+  const ed = await import('../docs/js/edit.js');
+  const m = load('three_bus');
+  const base = solve(m).totalLoad;
+  m.loads.forEach(l => { ed.setLoadCategory(l, 'Winter Load'); ed.setLoadPct(l, 80); });
+  assert.ok(Math.abs(solve(m).totalLoad - 0.8 * base) < 1e-6);
+  const back = modelFromCase(JSON.parse(JSON.stringify(modelToCase(m))));
+  assert.equal(back.loads[0].cat, 'Winter Load'); assert.equal(back.loads[0].cats['Winter Load'], 80);
+  assert.ok(Math.abs(solve(back).totalLoad - 0.8 * base) < 1e-6);
+  ed.setLoadCategory(m.loads[0], 'Design'); assert.equal(m.loads[0].pct, 100);
+  const g = m.gens[1]; ed.setGenCategory(g, 'Normal'); g.v = 1.01; g.p = 40; ed.saveGenCategory(g);
+  ed.setGenCategory(g, 'Emergency'); g.v = 0.98; g.p = 20; ed.saveGenCategory(g);
+  ed.setGenCategory(g, 'Normal'); assert.equal(g.v, 1.01); assert.equal(g.p, 40);
+  ed.setGenCategory(g, 'Emergency'); assert.equal(g.v, 0.98);
+  const back2 = modelFromCase(JSON.parse(JSON.stringify(modelToCase(m))));
+  assert.equal(back2.gens[1].cats.Normal.v, 1.01);
+});
