@@ -1,0 +1,18 @@
+[project]
+name = "newton-loadflow"
+version = "1.0.0"
+description = "Newton-Raphson AC load flow solver written from scratch with NumPy, validated against pandapower"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Iliass Kjaja" }]
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+test = ["pytest", "pandapower"]
+
+[tool.setuptools]
+packages = ["newton_loadflow"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
