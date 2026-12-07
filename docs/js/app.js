@@ -5,6 +5,7 @@ import {
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf, setGenCategory, saveGenCategory, setLoadCategory, setLoadPct } from './edit.js';
 import { STR } from './i18n.js';
 import { shortCircuit } from './shortcircuit.js';
+import { busPF, sizeCapacitor } from './compensation.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
@@ -351,6 +352,11 @@ function renderInspector() {
     const here = (list, type, label) => m[list].map((e, k) => e.bus === i ? `<button class="chip-btn ${e.on ? '' : 'off'}" data-pick="${type}:${k}">${label} ${esc(e.name)}</button>` : '').join('');
     h += `<h3>${t('elements')}</h3><div class="chips">${here('gens', 'gen', 'G')}${here('loads', 'load', 'L')}${here('shunts', 'sh', 'Sh')}</div>`;
     h += `<p class="acts"><button data-add="gen">+ ${t('pal_gen')}</button><button data-add="load">+ ${t('pal_load')}</button><button data-add="sh">+ ${t('pal_shunt')}</button></p>`;
+    if (m.loads.some(l => l.bus === i && l.on)) {
+      let pfh = '';
+      try { const cur = busPF(m, i); if (cur) pfh = kv([['PF', f(cur.pf, 4) + (cur.q >= 0 ? ' ' + t('lagging') : ' ' + t('leading'))], ['P / Q', f(cur.p, 2) + ' MW / ' + f(cur.q, 2) + ' Mvar']]); } catch (e) { /* no solution */ }
+      h += `<h3>${t('pfc_title')}</h3>${pfh}` + fld(t('pfc_target'), 'pfc_target', S.pfcTarget || 0.95) + `<p class="acts"><button data-pfc="1">${t('pfc_apply')}</button></p><p class="note">${t('pfc_note')}</p>`;
+    }
     if (R) {
       const bs = S.scn.buses[i];
       h += `<h3>${t('result_here')}</h3>` + kv([['V', f(R.vm[i], 4) + ' pu'], [t('va'), f(R.va[i], 3) + '°'], [t('col_pg'), f(R.pGen[i], 2)], [t('col_qg'), f(R.qGen[i], 2)], [t('type'), t(bs.type)], [t('pd'), f(bs.pd, 2)], [t('qd'), f(bs.qd, 2)]]);
@@ -432,6 +438,7 @@ function renderInspector() {
   el.querySelectorAll('[data-act=del]').forEach(b => { b.onclick = () => deleteSel(); });
   el.querySelectorAll('[data-act=copy]').forEach(b => { b.onclick = () => { copySel(); pasteSel(); }; });
   el.querySelectorAll('[data-pick]').forEach(b => { b.onclick = () => { const [ty, i] = b.dataset.pick.split(':'); S.sel = [{ type: ty, i: +i }]; renderAll(); }; });
+  el.querySelectorAll('[data-pfc]').forEach(b => { b.onclick = () => { const bus = one().i; let r; try { r = sizeCapacitor(S.model, bus, S.pfcTarget || 0.95); } catch (e) { return; } if (!r) return; const old = S.model.shunts.find(h => h.name === r.name); if (old) { old.b = r.b; old.on = true; } else S.model.shunts.push({ bus, name: r.name, g: 0, b: r.b, on: true }); pushHistory(); recompute(); }; });
   el.querySelectorAll('[data-add]').forEach(b => { b.onclick = () => { const bus = one().i, ty = b.dataset.add; S.sel = [ty === 'gen' ? addGen(S.model, bus) : ty === 'load' ? addLoad(S.model, bus) : addShunt(S.model, bus)]; commit(); }; });
 }
 function applyField(inp, doCommit) {
@@ -485,6 +492,7 @@ function applyField(inp, doCommit) {
     const tot = tgt[o[0]] + tgt[o[1]];
     if (tot > 0) { tgt[o[0]] = tgt[o[0]] / tot * Math.max(0, rest); tgt[o[1]] = tgt[o[1]] / tot * Math.max(0, rest); } else { tgt[o[0]] = Math.max(0, rest); }
   } else if (key === 'kind') { if (val === 'trafo') tgt.kind = 'trafo'; else delete tgt.kind; doCommit = true; }
+  else if (key === 'pfc_target') { if (val <= 0 || val > 1) return; S.pfcTarget = val; return; }
   else if (key === 'gcat') { if (val) setGenCategory(tgt, val); else delete tgt.cat; doCommit = true; }
   else if (key === 'lcat') { if (val) setLoadCategory(tgt, val); else delete tgt.cat; doCommit = true; }
   else if (key === 'pct') { if (val < 0) return; setLoadPct(tgt, val); }

@@ -232,3 +232,18 @@ test('load categories scale the load and survive export; generator categories ke
   const back2 = modelFromCase(JSON.parse(JSON.stringify(modelToCase(m))));
   assert.equal(back2.gens[1].cats.Normal.v, 1.01);
 });
+
+test('capacitor sizing reaches the target power factor at the bus', async () => {
+  const { sizeCapacitor, busPF } = await import('../docs/js/compensation.js');
+  const m = load('three_bus');
+  const r = sizeCapacitor(m, 2, 0.95);
+  assert.ok(r.before.pf < 0.95 && r.b > 0);
+  assert.ok(Math.abs(r.after.pf - 0.95) < 1e-6);
+  // hand check at the first pass: Q = P (tan(acos(pf0)) - tan(acos(0.95))), at 1 pu voltage
+  const q1 = r.before.p * (Math.tan(Math.acos(r.before.pf)) - Math.tan(Math.acos(0.95)));
+  assert.ok(Math.abs(r.b * r.after.v ** 2 - (r.before.q - r.before.p * Math.tan(Math.acos(0.95)))) < 1e-4 && Math.abs(r.b - q1) < 0.1 * q1);
+  // adding the bank to the model lifts the bus voltage and cuts the line losses
+  const m2 = load('three_bus'); m2.shunts.push({ bus: 2, name: r.name, g: 0, b: r.b, on: true });
+  assert.ok(solve(m2).vm[2] > solve(m).vm[2]); assert.ok(solve(m2).totalLoss < solve(m).totalLoss);
+  assert.ok(Math.abs(busPF(m2, 2).pf - 0.95) < 1e-6);
+});
