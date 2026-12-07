@@ -19,6 +19,7 @@ function uniqueName(prefix, list) {
   while (used.has(prefix + n)) n++;
   return prefix + n;
 }
+const deep = o => JSON.parse(JSON.stringify(o));
 const nextBusId = m => Math.max(0, ...m.buses.map(b => +b.id || 0)) + 1;
 
 export function addBus(m, x, y) {
@@ -68,12 +69,12 @@ export function duplicateItems(m, items, dx = 45, dy = 45) {
   const map = {};
   [...busSel].sort((a, b) => a - b).forEach(i => {
     const b = m.buses[i], id = nextBusId(m);
-    const nb = Object.assign({}, b, { id, name: String(b.name) === String(b.id) ? String(id) : b.name + ' copy', x: Math.min(980, b.x + dx), y: Math.min(600, b.y + dy) });
+    const nb = Object.assign({}, deep(b), { id, name: String(b.name) === String(b.id) ? String(id) : b.name + ' copy', x: Math.min(980, b.x + dx), y: Math.min(600, b.y + dy) });
     m.buses.push(nb); map[i] = m.buses.length - 1; out.push({ type: 'bus', i: map[i] });
   });
   const copyEl = (list, type, it) => {
     const e = m[list][it.i]; if (!e) return;
-    const c = Object.assign({}, e, { name: uniqueName(String(e.name).replace(/\d+$/, '') || type, m[list]) });
+    const c = Object.assign({}, deep(e), { name: uniqueName(String(e.name).replace(/\d+$/, '') || type, m[list]) });
     if (c.mode === 'slack') c.mode = 'pv';
     return c;
   };
@@ -88,8 +89,8 @@ export function duplicateItems(m, items, dx = 45, dy = 45) {
   const brs = m.branches.map((b, i) => [b, i]);
   brs.forEach(([b, i]) => {
     const picked = items.some(it => it.type === 'br' && it.i === i);
-    if (busSel.has(b.from) && busSel.has(b.to)) { m.branches.push(Object.assign({}, b, { from: map[b.from], to: map[b.to] })); out.push({ type: 'br', i: m.branches.length - 1 }); }
-    else if (picked && !busSel.has(b.from) && !busSel.has(b.to)) { m.branches.push(Object.assign({}, b)); out.push({ type: 'br', i: m.branches.length - 1 }); }
+    if (busSel.has(b.from) && busSel.has(b.to)) { m.branches.push(Object.assign({}, deep(b), { from: map[b.from], to: map[b.to] })); out.push({ type: 'br', i: m.branches.length - 1 }); }
+    else if (picked && !busSel.has(b.from) && !busSel.has(b.to)) { m.branches.push(deep(b)); out.push({ type: 'br', i: m.branches.length - 1 }); }
   });
   return out;
 }

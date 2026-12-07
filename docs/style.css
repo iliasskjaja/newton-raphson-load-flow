@@ -139,3 +139,4 @@ footer p{margin:3px 0}
 .chip-btn.off{opacity:.55;text-decoration:line-through}
 body.dragging-comp{cursor:grabbing;user-select:none}
 .fld select{width:100%}
+.profile{width:100%;max-width:820px;height:auto;display:block;margin:6px 0 14px}

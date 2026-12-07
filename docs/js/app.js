@@ -147,6 +147,16 @@ function diagramState() {
   }
   return S.res;
 }
+function polyMid(pts) {
+  let tot = 0; const seg = [];
+  for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); seg.push(d); tot += d; }
+  let h = tot / 2;
+  for (let i = 0; i < seg.length; i++) {
+    if (h <= seg[i] || i === seg.length - 1) { const u = seg[i] ? h / seg[i] : 0; return { x: pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u, y: pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u, ang: Math.atan2(pts[i + 1][1] - pts[i][1], pts[i + 1][0] - pts[i][0]) }; }
+    h -= seg[i];
+  }
+  return { x: pts[0][0], y: pts[0][1], ang: 0 };
+}
 function renderDiagram(svgEl, theme = 'dark', interactive = true) {
   const m = S.scn || S.model, R = interactive ? diagramState() : S.res;
   const light = theme === 'light';
@@ -165,25 +175,28 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     const col = !br.on ? (light ? '#9ca3af' : '#475569') : (R ? lColor(cr) : (light ? '#6b7280' : '#64748b'));
     const w = br.on ? 2.2 + (R && maxS > 0 ? 4.5 * Math.sqrt(fl.s / maxS) : 0) : 1.6;
     const sel = isSel('br', k);
+    const pts = [[a.x, a.y]].concat((br.via || []).map(v => [v[0], v[1]]), [[b.x, b.y]]), P = pts.map(q => q.join(',')).join(' ');
+    const mid = polyMid(pts);
     const tip = `${esc(a.name)}-${esc(b.name)}` + (fl && br.on ? `  P ${f(fl.pf, 2)} MW  Q ${f(fl.qf, 2)} Mvar  S ${f(fl.s, 1)} MVA  loss ${f(fl.loss, 3)} MW` : '  (out of service)');
-    if (sel) out += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#38bdf8" stroke-width="${w + 8}" stroke-opacity=".28" stroke-linecap="round"/>`;
+    if (sel) out += `<polyline points="${P}" fill="none" stroke="#38bdf8" stroke-width="${w + 8}" stroke-opacity=".28" stroke-linecap="round" stroke-linejoin="round"/>`;
     out += `<g data-br="${k}" style="cursor:pointer"><title>${tip}</title>` +
-      `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="transparent" stroke-width="16"/>` +
-      `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${col}" stroke-width="${w.toFixed(1)}" stroke-linecap="round" ${br.on ? '' : 'stroke-dasharray="6 6"'}/>`;
+      `<polyline points="${P}" fill="none" stroke="transparent" stroke-width="16"/>` +
+      `<polyline points="${P}" fill="none" stroke="${col}" stroke-width="${w.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" ${br.on ? '' : 'stroke-dasharray="6 6"'}/>`;
     if (interactive && br.on && fl && Math.abs(fl.pf) > 0.05) {
       const fwd = fl.pf >= 0;
-      out += `<line class="flow ${fwd ? '' : 'rev'}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${light ? '#fff' : '#f8fafc'}" stroke-opacity=".75" stroke-width="${Math.max(1.4, w * 0.35).toFixed(1)}" stroke-linecap="round" pointer-events="none"/>`;
+      out += `<polyline class="flow ${fwd ? '' : 'rev'}" fill="none" points="${P}" stroke="${light ? '#fff' : '#f8fafc'}" stroke-opacity=".75" stroke-width="${Math.max(1.4, w * 0.35).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`;
     }
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const mx = mid.x, my = mid.y;
     if (br.kind === 'trafo' || br.tap !== 1 || br.shift !== 0) {
-      const ang = Math.atan2(b.y - a.y, b.x - a.x), ux = Math.cos(ang) * 5, uy = Math.sin(ang) * 5;
+      const ang = mid.ang, ux = Math.cos(ang) * 5, uy = Math.sin(ang) * 5;
       out += `<circle cx="${mx - ux}" cy="${my - uy}" r="8" fill="${light ? '#fff' : '#0b1220'}" stroke="${col}" stroke-width="2"/><circle cx="${mx + ux}" cy="${my + uy}" r="8" fill="${light ? '#fff' : '#0b1220'}" stroke="${col}" stroke-width="2"/>`;
     }
     if (S.flows && fl && br.on) {
-      const px = a.x + (b.x - a.x) * 0.5, py = a.y + (b.y - a.y) * 0.5;
-      out += `<g pointer-events="none"><rect x="${px - 28}" y="${py - 20}" width="56" height="14" rx="4" fill="${light ? '#fff' : '#0b1220'}" fill-opacity=".85"/><text x="${px}" y="${py - 9.5}" text-anchor="middle" font-size="10.5" fill="${ink}" font-family="ui-monospace,monospace">${fl.pf >= 0 ? '→' : '←'} ${f(Math.abs(fl.pf), 1)}</text></g>`;
+      const px = mx + (br.lab ? br.lab[0] : 0), py = my + (br.lab ? br.lab[1] : 0);
+      out += `<g data-flab="${k}" style="cursor:move"><rect x="${px - 28}" y="${py - 20}" width="56" height="14" rx="4" fill="${light ? '#fff' : '#0b1220'}" fill-opacity=".85"/><text x="${px}" y="${py - 9.5}" text-anchor="middle" font-size="10.5" fill="${ink}" font-family="ui-monospace,monospace">${fl.pf >= 0 ? '→' : '←'} ${f(Math.abs(fl.pf), 1)}</text></g>`;
     }
     out += '</g>';
+    if (interactive && sel && S.sel.length === 1) (br.via || []).forEach((v, j) => { out += `<rect data-via="${k}:${j}" x="${v[0] - 5}" y="${v[1] - 5}" width="10" height="10" rx="2" fill="#38bdf8" stroke="#06101f" style="cursor:move"/>`; });
   });
   // buses
   m.buses.forEach((b, i) => {
@@ -203,45 +216,45 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     const fan = (list, base, gap) => list.map((k, n) => [k, base + (n - (list.length - 1) / 2) * gap]);
     const here = (arr) => arr.map((e, k) => (e.bus === i ? k : -1)).filter(k => k >= 0);
     fan(here(m.gens), -90, 46).forEach(([k, ang]) => {
-      const g = m.gens[k], on = g.on, [sx, sy] = pos(ang, R0), [ex, ey] = pos(ang, 27), [cx, cy] = pos(ang, 37), [lx, ly] = pos(ang, 55);
+      const g = m.gens[k], on = g.on, [sx, sy] = pos(ang, R0), [ex0, ey0] = pos(ang, 27), [cx, cy] = pos(ang, 37), [lx, ly] = pos(ang, 55), [ox, oy] = g.off || [0, 0], ex = ex0 + ox, ey = ey0 + oy;
       const col = on ? '#fbbf24' : muted, sl = g.mode === 'slack';
       let pv = g.p;
       if (sl && R) pv = R.pGen[i] - m.gens.filter((o, q) => q !== k && o.on && o.bus === i && o.mode !== 'slack').reduce((a2, o) => a2 + o.p, 0);
       out += `<g data-gen="${k}" style="cursor:pointer"><title>${esc(g.name)}  ${g.mode}  P ${f(pv, 1)} MW${on ? '' : ' (out of service)'}</title>` +
         (isSel('gen', k) ? `<circle cx="${cx}" cy="${cy}" r="17" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>` : '') +
-        `<circle cx="${cx}" cy="${cy}" r="14" fill="transparent"/><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${on ? ink : muted}" stroke-width="1.6"/>` +
+        `<circle cx="${cx}" cy="${cy}" r="14" fill="transparent"/><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${on ? ink : muted}" stroke-width="1.6"/><g transform="translate(${ox} ${oy})">` +
         `<circle cx="${cx}" cy="${cy}" r="10" fill="${panel}" stroke="${col}" stroke-width="2" ${on ? '' : 'stroke-dasharray="3 3"'}/><text x="${cx}" y="${cy + 3.8}" text-anchor="middle" font-size="11" fill="${col}" font-weight="700" pointer-events="none">${sl ? 'S' : g.mode === 'pq' ? 'P' : 'G'}</text>` +
-        (on && R ? `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(pv, 0)}</text>` : '') + '</g>';
+        (on && R ? `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(pv, 0)}</text>` : '') + '</g></g>';
     });
     fan(here(m.loads), 90, 46).forEach(([k, ang]) => {
-      const l = m.loads[k], on = l.on, [sx, sy] = pos(ang, R0), [ex, ey] = pos(ang, 27), [lx, ly] = pos(ang, 46), [cx, cy] = pos(ang, 22);
+      const l = m.loads[k], on = l.on, [sx, sy] = pos(ang, R0), [ex0, ey0] = pos(ang, 27), [lx, ly] = pos(ang, 46), [cx, cy] = pos(ang, 22), [ox, oy] = l.off || [0, 0], ex = ex0, ey = ey0;
       const col = on ? ink : muted, ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
       const [tx, ty] = pos(ang, 36);
       out += `<g data-load="${k}" style="cursor:pointer"><title>${esc(l.name)}  P ${f(l.p, 1)} MW  Q ${f(l.q, 1)} Mvar${on ? '' : ' (out of service)'}</title>` +
         (isSel('load', k) ? `<circle cx="${cx + ux * 6}" cy="${cy + uy * 6}" r="19" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>` : '') +
-        `<circle cx="${cx + ux * 6}" cy="${cy + uy * 6}" r="15" fill="transparent"/><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="1.6" ${on ? '' : 'stroke-dasharray="3 3"'}/>` +
+        `<line x1="${sx}" y1="${sy}" x2="${ex + ox}" y2="${ey + oy}" stroke="${col}" stroke-width="1.6" ${on ? '' : 'stroke-dasharray="3 3"'}/><g transform="translate(${ox} ${oy})"><circle cx="${cx + ux * 6}" cy="${cy + uy * 6}" r="15" fill="transparent"/>` +
         `<path d="M${ex - uy * 6} ${ey + ux * 6}L${ex + uy * 6} ${ey - ux * 6}L${tx} ${ty}Z" fill="${on ? ink : 'none'}" stroke="${col}" stroke-width="1.4"/>` +
-        (on ? `<text x="${lx + ux * 6}" y="${ly + uy * 6 + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(l.p, l.p < 10 ? 1 : 0)}</text>` : '') + '</g>';
+        (on ? `<text x="${lx + ux * 6}" y="${ly + uy * 6 + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(l.p, l.p < 10 ? 1 : 0)}</text>` : '') + '</g></g>';
     });
     fan(here(m.shunts), 150, 34).forEach(([k, ang]) => {
-      const h = m.shunts[k], on = h.on, [sx, sy] = pos(ang, R0), [ex, ey] = pos(ang, 24), [lx, ly] = pos(ang, 46), ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
+      const h = m.shunts[k], on = h.on, [sx, sy] = pos(ang, R0), [ex0, ey0] = pos(ang, 24), [lx, ly] = pos(ang, 46), [ox, oy] = h.off || [0, 0], ex = ex0, ey = ey0, ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
       const col = on ? ink : muted, nx = -uy, ny = ux;
       const [p1x, p1y] = pos(ang, 24), [p2x, p2y] = pos(ang, 29), [gx, gy] = pos(ang, 36);
       out += `<g data-sh="${k}" style="cursor:pointer"><title>${esc(h.name)}  B ${f(h.b, 1)} Mvar  G ${f(h.g, 2)} MW${on ? '' : ' (out of service)'}</title>` +
         (isSel('sh', k) ? `<circle cx="${p1x}" cy="${p1y}" r="19" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>` : '') +
-        `<circle cx="${p1x}" cy="${p1y}" r="15" fill="transparent"/><g stroke="${col}" stroke-width="1.6" ${on ? '' : 'stroke-dasharray="3 3"'}><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}"/>` +
+        `<line x1="${sx}" y1="${sy}" x2="${ex + ox}" y2="${ey + oy}" stroke="${col}" stroke-width="1.6"/><g transform="translate(${ox} ${oy})"><circle cx="${p1x}" cy="${p1y}" r="15" fill="transparent"/><g stroke="${col}" stroke-width="1.6" ${on ? '' : 'stroke-dasharray="3 3"'}>` +
         `<line x1="${p1x - nx * 7}" y1="${p1y - ny * 7}" x2="${p1x + nx * 7}" y2="${p1y + ny * 7}"/><line x1="${p2x - nx * 7}" y1="${p2y - ny * 7}" x2="${p2x + nx * 7}" y2="${p2y + ny * 7}"/>` +
         `<line x1="${p2x}" y1="${p2y}" x2="${gx}" y2="${gy}"/><line x1="${gx - nx * 6}" y1="${gy - ny * 6}" x2="${gx + nx * 6}" y2="${gy + ny * 6}"/></g>` +
-        (on ? `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(h.b, 0)}</text>` : '') + '</g>';
+        (on ? `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(h.b, 0)}</text>` : '') + '</g></g>';
     });
     const swing = b.type === 'swing';
     out += swing ? `<rect x="${b.x - R0}" y="${b.y - R0}" width="${2 * R0}" height="${2 * R0}" rx="5" fill="${fill}" stroke="${bad ? '#ef4444' : edge}" stroke-width="${bad ? 3 : 2}"/>` :
       `<circle cx="${b.x}" cy="${b.y}" r="${R0}" fill="${fill}" stroke="${bad ? '#ef4444' : edge}" stroke-width="${bad ? 3 : 2}"/>`;
     out += `<text x="${b.x}" y="${b.y + 4}" text-anchor="middle" font-size="${String(b.id).length > 2 ? 9 : 11.5}" font-weight="700" fill="#06101f" pointer-events="none">${esc(b.id)}</text>`;
     if (v !== null) {
-      out += `<text x="${b.x + R0 + 4}" y="${b.y - 1}" font-size="10.5" fill="${bad ? '#f87171' : ink}" font-family="ui-monospace,monospace" pointer-events="none">${f(v, 3)}${S.angles ? ' ∠' + f(R.va[i], 1) + '°' : ''}</text>`;
+      out += `<text data-lab="${i}" style="cursor:move" x="${b.x + R0 + 4 + (b.lab ? b.lab[0] : 0)}" y="${b.y - 1 + (b.lab ? b.lab[1] : 0)}" font-size="10.5" fill="${bad ? '#f87171' : ink}" font-family="ui-monospace,monospace">${f(v, 3)}${S.angles ? ' ∠' + f(R.va[i], 1) + '°' : ''}</text>`;
     }
-    if (S.names && String(b.name) !== String(b.id)) out += `<text x="${b.x + R0 + 4}" y="${b.y + 11}" font-size="10" fill="${muted}" pointer-events="none">${esc(b.name)}</text>`;
+    if (S.names && String(b.name) !== String(b.id)) out += `<text x="${b.x + R0 + 4 + (b.lab ? b.lab[0] : 0)}" y="${b.y + 11 + (b.lab ? b.lab[1] : 0)}" font-size="10" fill="${muted}" pointer-events="none">${esc(b.name)}</text>`;
     out += '</g>';
   });
   if (interactive && S.band) { const b = S.band; out += `<rect x="${Math.min(b.x0, b.x1)}" y="${Math.min(b.y0, b.y1)}" width="${Math.abs(b.x1 - b.x0)}" height="${Math.abs(b.y1 - b.y0)}" fill="#38bdf8" fill-opacity=".12" stroke="#38bdf8" stroke-dasharray="5 4" pointer-events="none"/>`; }
@@ -348,7 +361,9 @@ function renderInspector() {
       selectFld(t('mode'), 'mode', [['slack', t('mode_slack')], ['pv', t('mode_pv')], ['pq', t('mode_pq')]], g.mode) + chk(t('status'), 'on', g.on);
     if (g.mode !== 'slack') h += fld(t('p_mw'), 'p', g.p);
     if (g.mode === 'pq') h += fld(t('q_mvar'), 'q', g.q);
-    if (g.mode !== 'pq') h += fld(t('v_set'), 'v', +Number(g.v).toFixed(5));
+    if (g.mode !== 'pq') h += fld(t('v_set'), 'v', +Number(g.v).toFixed(5)) + fld('%V', 'v_pct', +(g.v * 100).toFixed(3));
+    if (g.mode === 'pq') { const Sg = Math.hypot(g.p, g.q), pfg = Sg > 0 ? g.p / Sg : 1; h += fld('S (MVA)', 'g_s', +Sg.toPrecision(5)) + fld('%PF', 'g_pf', +(pfg * 100).toPrecision(5)); }
+    if (g.mode === 'pv' && g.p) { const Qr = R ? R.qGen[g.bus] : null; if (Qr !== null) h += kv([['%PF', f(100 * Math.abs(g.p) / Math.hypot(g.p, Qr), 2)]]); }
     if (g.mode === 'slack') h += fld(t('angle_deg'), 'angle', g.angle);
     if (g.mode === 'pv') h += fld(t('qmin'), 'qmin', g.qmin) + fld(t('qmax'), 'qmax', g.qmax) + `<p class="note">${t('qlim_note')}</p>`;
     h += `<h3>${t('sc_data')}</h3>` + fld(t('sc_sk'), 'sk', g.sk) + fld(t('sc_mva'), 'mva', g.mva) + fld(t('sc_xdpp'), 'xdpp', g.xdpp) + fld(t('sc_rx'), 'rx', g.rx) + fld(t('sc_x0x'), 'x0x', g.x0x) +
@@ -362,6 +377,8 @@ function renderInspector() {
   } else if (it && it.type === 'load') {
     const l = m.loads[it.i];
     h += `<h2>${t('selected_load', { n: esc(l.name) })}</h2>` + fld(t('name'), 'name', l.name, 'text') + selectFld(t('attach'), 'bus', busOpts, l.bus) + chk(t('status'), 'on', l.on) + fld(t('p_mw') + ' ' + t('at_1pu'), 'p', l.p) + fld(t('q_mvar') + ' ' + t('at_1pu'), 'q', l.q);
+    const Sl = Math.hypot(l.p, l.q), pf = Sl > 0 ? l.p / Sl : 1;
+    h += fld('S (MVA)', 's_mva', +Sl.toPrecision(5)) + fld('PF', 'pf', +pf.toPrecision(5)) + selectFld(t('pf_type'), 'pf_type', [['lag', t('lagging')], ['lead', t('leading')]], l.q < 0 ? 'lead' : 'lag') + fld('I (A)', 'i_a', +(Sl / (Math.sqrt(3) * (m.baseKV || 1)) * 1000).toPrecision(5));
     const lm = loadModelOf(l);
     h += selectFld(t('load_model'), 'lmodel', [['P', t('lm_p')], ['Z', t('lm_z')], ['I', t('lm_i')], ['ZIP', t('lm_zip')]], lm);
     if (lm === 'ZIP') h += fld(t('share_p'), 'cp', +(l.cp * 100).toFixed(2)) + fld(t('share_i'), 'ci', +(l.ci * 100).toFixed(2)) + fld(t('share_z'), 'cz', +(l.cz * 100).toFixed(2)) + `<p class="note">${t('zip_note')}</p>`;
@@ -377,8 +394,20 @@ function renderInspector() {
     h += `<h2>${t(trafo ? 'selected_trafo' : 'selected_line', { n: esc(bname(m, br.from)) + ' – ' + esc(bname(m, br.to)) })}</h2>`;
     h += selectFld(t('kind'), 'kind', [['line', t('pal_line')], ['trafo', t('pal_trafo')]], trafo ? 'trafo' : 'line') + chk(t('status'), 'on', br.on);
     h += selectFld(t('from'), 'from', busOpts, br.from) + selectFld(t('to'), 'to', busOpts, br.to);
-    const zb = (m.baseKV || 1) ** 2 / m.baseMVA;
-    h += (S.units === 'ohm' ? fld(t('r_ohm'), 'r_ohm', +(br.r * zb).toPrecision(6)) + fld(t('x_ohm'), 'x_ohm', +(br.x * zb).toPrecision(6)) + fld(t('b_us'), 'b_us', +(br.b / zb * 1e6).toPrecision(6)) : fld(t('r'), 'r', +br.r.toPrecision(6)) + fld(t('x'), 'x', +br.x.toPrecision(6)) + fld(t('b'), 'b', +br.b.toPrecision(6))) + fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
+    const zb = (m.baseKV || 1) ** 2 / m.baseMVA, len = br.len > 0 ? br.len : 1, Ro = br.r * zb, Xo = br.x * zb, Zm = Math.hypot(Ro, Xo), Za = Math.atan2(Xo, Ro) * 180 / Math.PI;
+    const r0 = br.r0 !== undefined ? br.r0 : 3 * br.r, x0 = br.x0 !== undefined ? br.x0 : 3 * br.x;
+    const g4 = x => +Number(x).toPrecision(5);
+    h += `<h3>${t('imp_title')}</h3>` + fld(t('len_km'), 'len', len) +
+      fld('R1 (' + t('ohm_km') + ')', 'r_km', g4(Ro / len)) + fld('X1 (' + t('ohm_km') + ')', 'x_km', g4(Xo / len)) +
+      fld('R1 (ohm)', 'r_ohm', g4(Ro)) + fld('X1 (ohm)', 'x_ohm', g4(Xo)) + fld('|Z1| (ohm)', 'z_mag', g4(Zm)) + fld('∠Z1 (deg)', 'z_ang', g4(Za)) +
+      fld('R1 (pu)', 'r', g4(br.r)) + fld('X1 (pu)', 'x', g4(br.x)) + fld('|Z1| (pu)', 'z_pu', g4(Math.hypot(br.r, br.x))) +
+      fld('R0 (ohm)', 'r0_ohm', g4(r0 * zb)) + fld('X0 (ohm)', 'x0_ohm', g4(x0 * zb)) +
+      fld(t('b_us'), 'b_us', g4(br.b / zb * 1e6)) + fld(t('b'), 'b', g4(br.b)) + `<p class="note">${t('imp_note', { zb: g4(zb) })}</p>`;
+    if (trafo) {
+      const sn = br.mva > 0 ? br.mva : m.baseMVA, zp = Math.hypot(br.r, br.x) * sn / m.baseMVA * 100, xr = br.r > 0 ? br.x / br.r : 0;
+      h += `<h3>${t('trafo_name')}</h3>` + fld(t('trafo_mva'), 'mva', sn) + fld('%Z', 'zpct', +zp.toPrecision(5)) + fld('X/R', 'xr', +xr.toPrecision(5)) + fld('%R', 'rpct', +(br.r * sn / m.baseMVA * 100).toPrecision(5)) + fld('%X', 'xpct', +(br.x * sn / m.baseMVA * 100).toPrecision(5)) + `<p class="note">${t('trafo_note')}</p>`;
+    }
+    h += fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
     h += `<h3>${t('sc_data')}</h3>` + fld('R0 (pu)', 'r0', br.r0 === undefined ? '' : +br.r0.toPrecision(6)) + fld('X0 (pu)', 'x0', br.x0 === undefined ? '' : +br.x0.toPrecision(6)) + (trafo ? selectFld(t('sc_group'), 'group', [['YNyn', 'YNyn'], ['YNd', 'YNd'], ['Dyn', 'Dyn'], ['Yy', 'Yy / Dd']], br.group || 'YNyn') : '') + `<p class="note">${t('sc_zero_note')}</p>`;
     if (R && br.on) {
       const fl = R.flows[k];
@@ -386,8 +415,7 @@ function renderInspector() {
     }
     h += actions();
   } else {
-    h += `<h2>${t('sys_title')}</h2>` + fld(t('name'), 'sys.name', m.name || '', 'text') + fld(t('base_mva'), 'sys.baseMVA', m.baseMVA) + fld(t('base_kv'), 'sys.baseKV', m.baseKV || 1) +
-      selectFld(t('units'), 'sys.units', [['pu', t('units_pu')], ['ohm', t('units_ohm')]], S.units);
+    h += `<h2>${t('sys_title')}</h2>` + fld(t('name'), 'sys.name', m.name || '', 'text') + fld(t('base_mva'), 'sys.baseMVA', m.baseMVA) + fld(t('base_kv'), 'sys.baseKV', m.baseKV || 1);
     h += `<h3>${t('study_case')}</h3>` + fld(t('tol'), 'sys.tol', S.study.tol) + fld(t('max_iter'), 'sys.maxIter', S.study.maxIter) + chk(t('flat_start'), 'sys.flat', S.study.flat);
     h += `<h3>${t('alerts')}</h3>` + fld(t('vmin_lim'), 'sys.vmin', S.n1.vmin) + fld(t('vmax_lim'), 'sys.vmax', S.n1.vmax) + fld(t('vm_lo'), 'sys.vmlo', S.alert.vmlo) + fld(t('vm_hi'), 'sys.vmhi', S.alert.vmhi) + fld(t('l_marg'), 'sys.lmarg', S.alert.lmarg);
     h += `<p class="note">${t('base_note')}</p>`;
@@ -436,6 +464,16 @@ function applyField(inp, doCommit) {
     val = +val;
     if (it.type === 'br') { const other = key === 'from' ? tgt.to : tgt.from; if (val === other) return; }
     tgt[key] = val; doCommit = true;
+  } else if (key === 'v_pct') { if (val <= 0) return; tgt.v = val / 100;
+  } else if (it.type === 'gen' && (key === 'g_s' || key === 'g_pf')) {
+    let Sg = Math.hypot(tgt.p, tgt.q), pf = Sg > 0 ? tgt.p / Sg : 1; const neg = tgt.q < 0;
+    if (key === 'g_s') Sg = val; else { if (val <= 0 || val > 100) return; pf = val / 100; }
+    tgt.p = Sg * pf; tgt.q = Sg * Math.sqrt(Math.max(0, 1 - pf * pf)) * (neg ? -1 : 1);
+  } else if (it.type === 'load' && ['s_mva', 'pf', 'pf_type', 'i_a'].includes(key)) {
+    let Sl = Math.hypot(tgt.p, tgt.q), pf = Sl > 0 ? tgt.p / Sl : 1, lead = tgt.q < 0;
+    if (key === 's_mva') Sl = val; else if (key === 'i_a') Sl = val * Math.sqrt(3) * (m.baseKV || 1) / 1000; else if (key === 'pf') { if (val <= 0 || val > 1) return; pf = val; } else lead = val === 'lead';
+    tgt.p = Sl * pf; tgt.q = Sl * Math.sqrt(Math.max(0, 1 - pf * pf)) * (lead ? -1 : 1);
+    if (key === 'pf_type') doCommit = true;
   } else if (key === 'lmodel') {
     const set = { P: [1, 0, 0], Z: [0, 0, 1], I: [0, 1, 0], ZIP: [0.5, 0.3, 0.2] }[val];
     if (val !== loadModelOf(tgt)) { [tgt.cp, tgt.ci, tgt.cz] = set; doCommit = true; } else return;
@@ -451,7 +489,26 @@ function applyField(inp, doCommit) {
     tgt.mode = val; doCommit = true;
     if (val === 'pv' && (tgt.qmin === null || tgt.qmax === null)) { /* limits stay optional */ }
   } else if (key === 'qmin' || key === 'qmax') { tgt[key] = val; if (tgt.qmin === null && tgt.qmax !== null) tgt.qmin = -9999; if (tgt.qmax === null && tgt.qmin !== null) tgt.qmax = 9999; }
-  else if (key === 'r_ohm' || key === 'x_ohm' || key === 'b_us') {
+  else if (['len', 'r_km', 'x_km', 'z_mag', 'z_ang', 'z_pu', 'r0_ohm', 'x0_ohm'].includes(key)) {
+    const zb = (m.baseKV || 1) ** 2 / m.baseMVA, len = tgt.len > 0 ? tgt.len : 1;
+    if (key === 'len') { if (val <= 0) return; const Ro = tgt.r * zb / len, Xo = tgt.x * zb / len, B = tgt.b / zb / len; tgt.len = val; tgt.r = Ro * val / zb; tgt.x = Xo * val / zb; tgt.b = B * val * zb; }
+    else if (key === 'r_km') tgt.r = val * len / zb; else if (key === 'x_km') tgt.x = val * len / zb;
+    else if (key === 'z_mag' || key === 'z_pu' || key === 'z_ang') {
+      const k = key === 'z_pu' ? 1 : 1 / zb, ang = key === 'z_ang' ? val * Math.PI / 180 : Math.atan2(tgt.x, tgt.r);
+      const mag = key === 'z_ang' ? Math.hypot(tgt.r, tgt.x) : val * k;
+      tgt.r = mag * Math.cos(ang); tgt.x = mag * Math.sin(ang);
+    } else if (key === 'r0_ohm') { if (tgt.x0 === undefined) { tgt.x0 = 3 * tgt.x; } tgt.r0 = val / zb; } else { if (tgt.r0 === undefined) tgt.r0 = 3 * tgt.r; tgt.x0 = val / zb; }
+  } else if (['mva', 'zpct', 'xr', 'rpct', 'xpct'].includes(key)) {
+    const sn = tgt.mva > 0 ? tgt.mva : m.baseMVA;
+    if (key === 'mva') { if (val <= 0) return; const k = val / sn; tgt.mva = val; tgt.r /= k; tgt.x /= k; tgt.rate = val; } // same %Z on the new rating
+    else {
+      let zp = Math.hypot(tgt.r, tgt.x) * sn / m.baseMVA * 100, xr = tgt.r > 0 ? tgt.x / tgt.r : 10;
+      if (key === 'zpct') zp = val; else if (key === 'xr') xr = val;
+      let rp = zp / Math.sqrt(1 + xr * xr), xp = rp * xr;
+      if (key === 'rpct') { rp = val; xp = tgt.x * sn / m.baseMVA * 100; } else if (key === 'xpct') { xp = val; rp = tgt.r * sn / m.baseMVA * 100; }
+      tgt.mva = sn; tgt.r = rp / 100 * m.baseMVA / sn; tgt.x = xp / 100 * m.baseMVA / sn;
+    }
+  } else if (key === 'r_ohm' || key === 'x_ohm' || key === 'b_us') {
     const zb = (m.baseKV || 1) ** 2 / m.baseMVA;
     if (key === 'r_ohm') tgt.r = val / zb; else if (key === 'x_ohm') tgt.x = val / zb; else tgt.b = val * 1e-6 * zb;
   } else if (key === 'tap' && val === 0) return;
@@ -481,6 +538,10 @@ function pasteSel() {
 
 // ---------- diagram interaction ----------
 let drag = null, palDrag = null;
+function distSeg(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1, u = Math.max(0, Math.min(1, ((p.x - a[0]) * dx + (p.y - a[1]) * dy) / l2));
+  return Math.hypot(p.x - (a[0] + u * dx), p.y - (a[1] + u * dy));
+}
 function svgPoint(ev) {
   const svg = $('#diagram'), pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
   const p = pt.matrixTransform(svg.getScreenCTM().inverse()); return { x: p.x, y: p.y };
@@ -494,15 +555,43 @@ function place(tool, p, bus) {
   }
   return false;
 }
+let lastDown = null;
+function dbl(ev) {
+  const now = Date.now(), prev = lastDown; lastDown = { t: now, x: ev.clientX, y: ev.clientY };
+  if (!(prev && now - prev.t < 400 && Math.hypot(ev.clientX - prev.x, ev.clientY - prev.y) < 6)) return false;
+  lastDown = null;
+  if (S.tool !== 'select') return false;
+  const v = ev.target.closest('[data-via]');
+  if (v) { const [bk, vj] = v.dataset.via.split(':').map(Number); S.model.branches[bk].via.splice(vj, 1); if (!S.model.branches[bk].via.length) delete S.model.branches[bk].via; commit(); return true; }
+  const hit = itemOf(ev.target); if (!hit || hit.type !== 'br') return false;
+  const br = S.model.branches[hit.i], p = svgPoint(ev), a = S.model.buses[br.from], b = S.model.buses[br.to];
+  const pts = [[a.x, a.y]].concat(br.via || [], [[b.x, b.y]]);
+  let best = 0, bd = 1e9;
+  for (let i = 1; i < pts.length; i++) { const d = distSeg(p, pts[i - 1], pts[i]); if (d < bd) { bd = d; best = i - 1; } }
+  br.via = br.via || []; br.via.splice(best, 0, [Math.round(p.x), Math.round(p.y)]); S.sel = [hit]; commit(); return true;
+}
 function initDiagram() {
   const svg = $('#diagram');
   svg.addEventListener('pointerdown', ev => {
+    if (dbl(ev)) return;
+    const p0 = svgPoint(ev), labEl = ev.target.closest('[data-lab],[data-flab],[data-via]');
+    if (S.tool === 'select' && labEl) {
+      const tgt = labEl.dataset.lab !== undefined ? S.model.buses[+labEl.dataset.lab] : labEl.dataset.flab !== undefined ? S.model.branches[+labEl.dataset.flab] : null;
+      if (tgt) drag = { part: 'lab', tgt, o0: (tgt.lab || [0, 0]).slice(), p0, moved: false };
+      else { const [bk, vj] = labEl.dataset.via.split(':').map(Number); drag = { part: 'via', tgt: S.model.branches[bk], j: vj, p0, moved: false }; }
+      svg.setPointerCapture(ev.pointerId); ev.preventDefault(); return;
+    }
     const hit = itemOf(ev.target), p = svgPoint(ev);
     const busIdx = hit && hit.type === 'bus' ? hit.i : null;
     const mod = ev.shiftKey || ev.ctrlKey || ev.metaKey;
     if (S.tool === 'select') {
       if (hit) {
         const was = isSel(hit.type, hit.i);
+        if (['gen', 'load', 'sh'].includes(hit.type) && !mod) {
+          S.sel = [hit]; const el = S.model[ITEM[hit.type]][hit.i];
+          drag = { part: 'off', tgt: el, o0: (el.off || [0, 0]).slice(), p0: p, moved: false };
+          svg.setPointerCapture(ev.pointerId); renderInspector(); renderDiagram(svg); return;
+        }
         if (mod) { S.sel = was ? S.sel.filter(s => !(s.type === hit.type && s.i === hit.i)) : S.sel.concat([hit]); } else if (!was) S.sel = [hit];
         const movers = [...new Set(S.sel.filter(s => s.type === 'bus').map(s => s.i))];
         if (hit.type === 'bus' && was !== undefined && isSel('bus', hit.i)) {
@@ -527,6 +616,15 @@ function initDiagram() {
     } else if (place(S.tool, p, busIdx)) { S.tool = 'select'; updateTools(); commit(); }
   });
   svg.addEventListener('pointermove', ev => {
+    if (drag && drag.part) {
+      const p = svgPoint(ev), dx = p.x - drag.p0.x, dy = p.y - drag.p0.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+      drag.moved = true;
+      if (drag.part === 'via') drag.tgt.via[drag.j] = [Math.round(p.x), Math.round(p.y)];
+      else drag.tgt[drag.part === 'off' ? 'off' : 'lab'] = [Math.round(drag.o0[0] + dx), Math.round(drag.o0[1] + dy)];
+      const sc = S.scn; if (sc) { sc.gens = S.model.gens; sc.loads = S.model.loads; sc.shunts = S.model.shunts; sc.branches.forEach((b2, i) => { const s2 = S.model.branches[i]; b2.via = s2.via; b2.lab = s2.lab; }); sc.buses.forEach((b2, i) => { b2.lab = S.model.buses[i].lab; }); }
+      renderDiagram(svg); return;
+    }
     if (drag) {
       const p = svgPoint(ev), dx = p.x - drag.p0.x, dy = p.y - drag.p0.y;
       if (!drag.moved && Math.hypot(dx, dy) < 3) return;
@@ -539,6 +637,7 @@ function initDiagram() {
     } else if (S.band) { const p = svgPoint(ev); S.band.x1 = p.x; S.band.y1 = p.y; renderDiagram(svg); }
   });
   const end = ev => {
+    if (drag && drag.part) { if (drag.moved) { pushHistory(); renderAll(); } drag = null; try { svg.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ } return; }
     if (drag) {
       if (drag.moved) pushHistory(); else if (S.sel.length > 1 && !drag.mod) { S.sel = [drag.clicked]; renderInspector(); renderDiagram(svg); }
       drag = null;
@@ -634,6 +733,17 @@ function alertList(R, m) {
   Object.keys(R.qLimited).forEach(i => out.push(['marginal', t('bus') + ' ' + m.buses[i].name, t('al_qlim', { l: R.qLimited[i] })]));
   return out;
 }
+function profileHTML(R, m) {
+  const [lo, hi] = VLIM(), A = S.alert, n = m.buses.length, w = 760, rowH = 15, h = n * rowH + 26, x0 = 80, lo0 = Math.min(0.9, ...R.vm) - 0.01, hi0 = Math.max(1.1, ...R.vm) + 0.01;
+  const X = v => x0 + (v - lo0) / (hi0 - lo0) * (w - x0 - 40);
+  let o = `<svg viewBox="0 0 ${w} ${h}" class="profile" role="img" aria-label="${t('profile')}">`;
+  [[lo, '#ef4444'], [hi, '#ef4444'], [A.vmlo, '#f59e0b'], [A.vmhi, '#f59e0b'], [1, '#64748b']].forEach(([v, c]) => { o += `<line x1="${X(v)}" y1="14" x2="${X(v)}" y2="${h - 6}" stroke="${c}" stroke-dasharray="4 3" stroke-width="1"/><text x="${X(v)}" y="10" font-size="9" text-anchor="middle" fill="${c}">${v}</text>`; });
+  m.buses.forEach((b, i) => {
+    const v = R.vm[i], bad = v < lo || v > hi, marg = !bad && (v < A.vmlo || v > A.vmhi), y = 20 + i * rowH;
+    o += `<text x="${x0 - 6}" y="${y + 10}" font-size="10" text-anchor="end" fill="#93a1ba">${esc(b.name)}</text><rect x="${Math.min(X(1), X(v))}" y="${y + 2}" width="${Math.max(2, Math.abs(X(v) - X(1)))}" height="9" rx="2" fill="${bad ? '#ef4444' : marg ? '#f59e0b' : '#38bdf8'}"/><text x="${X(v) + (v >= 1 ? 4 : -4)}" y="${y + 10}" font-size="9" text-anchor="${v >= 1 ? 'start' : 'end'}" fill="#cbd5e1" font-family="ui-monospace,monospace">${f(v, 4)}</text>`;
+  });
+  return o + '</svg>';
+}
 function alertsHTML(R, m) {
   const a = alertList(R, m), nc = a.filter(x => x[0] === 'critical').length, nm = a.length - nc;
   const sum = `<p class="note"><b>${t('al_summary', { c: nc, m: nm })}</b> · ${t('generation')} ${f(R.pGen.reduce((x, y) => x + y, 0), 2)} MW / ${f(R.qGen.reduce((x, y) => x + y, 0), 2)} Mvar · ${t('load')} ${f(R.totalLoad, 2)} MW · ${t('losses')} ${f(R.totalLoss, 3)} MW / ${f(R.totalLossQ, 3)} Mvar</p>`;
@@ -650,7 +760,7 @@ function resultsHTML(R, m, forReport) {
     return `<tr><td>${esc(bname(m, br.from))} → ${esc(bname(m, br.to))}${br.on ? '' : ' (out)'}</td><td>${f(fl.pf, 2)}</td><td>${f(fl.qf, 2)}</td><td>${f(fl.pt, 2)}</td><td>${f(fl.qt, 2)}</td><td>${f(fl.loss, 3)}</td><td>${f(fl.s, 1)}</td><td>${load}</td></tr>`; });
   brRows.push(`<tr><td><b>${t('total')}</b></td><td></td><td></td><td></td><td></td><td><b>${f(R.totalLoss, 3)}</b></td><td></td><td></td></tr>`);
   const hasRate = m.branches.some(b => b.rate > 0);
-  return `<h3>${t('alerts')}</h3>${alertsHTML(R, m)}<div class="grid2"><div>${mkTable([t('bus'), t('type'), t('col_v'), t('col_ang'), t('col_pg'), t('col_qg'), t('col_pd'), t('col_qd')], busRows)}</div>` +
+  return `<h3>${t('alerts')}</h3>${alertsHTML(R, m)}${forReport ? '' : `<h3>${t('profile')}</h3>${profileHTML(R, m)}`}<div class="grid2"><div>${mkTable([t('bus'), t('type'), t('col_v'), t('col_ang'), t('col_pg'), t('col_qg'), t('col_pd'), t('col_qd')], busRows)}</div>` +
     `<div>${mkTable([t('line'), t('col_pf'), t('col_qf'), t('col_pt'), t('col_qt'), t('col_loss'), t('col_s'), t('col_load')], brRows)}${hasRate ? '' : `<p class="note">* ${t('legend_l_rel')}</p>`}</div></div>`;
 }
 

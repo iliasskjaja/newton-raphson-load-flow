@@ -204,3 +204,13 @@ test('short circuit: sequence relations, a generator adds current, an open zero-
   // no source data at all is reported
   const m3 = load('ieee14'); assert.throws(() => shortCircuit(m3), /no_sc_source/);
 });
+
+test('layout details survive export and import: component offsets, label offsets, line waypoints', () => {
+  const m = load('three_bus');
+  m.gens[0].off = [10, -5]; m.loads[0].off = [40, 20]; m.buses[2].lab = [12, -8]; m.branches[2].via = [[250, 240]]; m.branches[0].lab = [0, -30]; m.branches[1].len = 12;
+  const back = modelFromCase(JSON.parse(JSON.stringify(modelToCase(m))));
+  assert.deepEqual(back.gens[0].off, [10, -5]); assert.deepEqual(back.loads[0].off, [40, 20]); assert.deepEqual(back.buses[2].lab, [12, -8]);
+  assert.deepEqual(back.branches[2].via, [[250, 240]]); assert.deepEqual(back.branches[0].lab, [0, -30]); assert.equal(back.branches[1].len, 12);
+  const dup = duplicateItems(m, [{ type: 'bus', i: 2 }]); // copies must not share the offset arrays
+  m.buses[dup[0].i].lab[0] = 99; assert.equal(m.buses[2].lab[0], 12);
+});
