@@ -2,7 +2,10 @@
 // Same formulation as the Python package in ../../newton_loadflow, checked against it in tests/engine.test.mjs.
 // Network model (all in per unit on baseMVA unless stated):
 //   {name, baseMVA, buses:[{id,name,type:'swing'|'pv'|'pq',pd,qd,gs,bs,vm,va,pg,qg,qmin,qmax,genOn,x,y}],
-//    branches:[{from,to,r,x,b,tap,shift,on,rate}]}   (from/to are bus indices; pd,qd,gs,bs,pg,qg in MW / Mvar)
+//    branches:[{from,to,r,x,b,tap,shift,on,rate,kind}]}   (from/to are bus indices; pd,qd,gs,bs,pg,qg in MW / Mvar)
+// Editable form: generators, loads and shunts are elements of their own, any number per bus:
+//   gens:[{bus,name,mode:'slack'|'pv'|'pq',p,q,v,angle,qmin,qmax,on}]  loads:[{bus,name,p,q,on}]  shunts:[{bus,name,g,b,on}]
+// flatten() sums the elements into the bus fields above; solve, nMinus1 and loadingMargin call it themselves.
 
 export const defaults = { flat: false };
 export const METHODS = ['newton', 'fast_decoupled', 'gauss_seidel'];
@@ -15,60 +18,86 @@ export function modelFromCase(d) {
   const baseKV = d.base_kv || 1;
   const baseMVA = d.base_mva || 100;
   const zb = baseKV * baseKV / baseMVA;
-  const gens = {};
-  (d.gens || []).forEach(g => { (gens[g.bus] = gens[g.bus] || []).push(g); });
   const idx = {};
   const buses = d.buses.map((bd, i) => {
     idx[bd.id] = i;
-    const b = {
-      id: bd.id, name: String(bd.name !== undefined ? bd.name : bd.id), type: bd.type || 'pq',
-      pd: bd.pd || 0, qd: bd.qd || 0, gs: bd.gs || 0, bs: bd.bs || 0, vm: bd.vm || 1, va: bd.va || 0,
-      pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: bd.x, y: bd.y,
-    };
-    const gl = gens[bd.id] || [];
-    if (gl.length) {
-      b.pg = gl.reduce((s, g) => s + (g.pg || 0), 0);
-      b.genOn = gl.some(g => g.status === undefined || g.status);
-      if (b.type === 'pq') b.qg = gl.reduce((s, g) => s + (g.qg || 0), 0);
-      else {
-        b.vm = gl[0].vg !== undefined ? gl[0].vg : b.vm;
-        if (gl.every(g => g.qmax !== undefined)) {
-          b.qmax = gl.reduce((s, g) => s + g.qmax, 0);
-          b.qmin = gl.reduce((s, g) => s + g.qmin, 0);
-        }
-      }
-    } else if (b.type === 'pv') b.genOn = false;
-    return b;
+    return { id: bd.id, name: String(bd.name !== undefined ? bd.name : bd.id), type: bd.type || 'pq', vm: bd.vm || 1, va: bd.va || 0,
+      pd: 0, qd: 0, gs: 0, bs: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: bd.x, y: bd.y };
+  });
+  const gens = [], loads = [], shunts = [];
+  // loads and shunts: explicit element lists win, otherwise one element per bus from the bus columns
+  if (d.loads) d.loads.forEach(l => loads.push({ bus: idx[l.bus], name: l.name || ('L' + (loads.length + 1)), p: l.p || 0, q: l.q || 0, on: l.status === undefined ? true : !!l.status }));
+  else d.buses.forEach((bd, i) => { if (bd.pd || bd.qd) loads.push({ bus: i, name: 'L' + (loads.length + 1), p: bd.pd || 0, q: bd.qd || 0, on: true }); });
+  if (d.shunts) d.shunts.forEach(h => shunts.push({ bus: idx[h.bus], name: h.name || ('Sh' + (shunts.length + 1)), g: h.g || 0, b: h.b || 0, on: h.status === undefined ? true : !!h.status }));
+  else d.buses.forEach((bd, i) => { if (bd.gs || bd.bs) shunts.push({ bus: i, name: 'Sh' + (shunts.length + 1), g: bd.gs || 0, b: bd.bs || 0, on: true }); });
+  const hasSlack = {};
+  (d.gens || []).forEach(g => {
+    const i = idx[g.bus], bt = buses[i].type;
+    let mode = g.mode;
+    if (!mode) mode = bt === 'swing' && !hasSlack[i] ? 'slack' : (bt === 'pq' ? 'pq' : 'pv');
+    if (mode === 'slack') hasSlack[i] = true;
+    gens.push({
+      bus: i, name: g.name || ('G' + (gens.length + 1)), mode, p: g.pg || 0, q: g.qg || 0, v: g.vg !== undefined ? g.vg : buses[i].vm, angle: g.angle !== undefined ? g.angle : buses[i].va,
+      qmin: g.qmin !== undefined ? g.qmin : null, qmax: g.qmax !== undefined ? g.qmax : null, on: g.status === undefined ? true : !!g.status,
+    });
   });
   const branches = d.branches.map(br => {
     const k = unit === 'ohm' ? 1 / zb : 1;
-    return {
+    const o = {
       from: idx[br.from], to: idx[br.to], r: br.r * k, x: br.x * k, b: (br.b || 0) / k,
       tap: br.tap || 1, shift: br.shift || 0, on: br.status === undefined ? true : !!br.status, rate: br.rate || 0,
     };
+    if (br.kind) o.kind = br.kind;
+    return o;
   });
-  return { name: d.name || '', source: d.source || '', baseMVA, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches };
+  const m = { name: d.name || '', source: d.source || '', baseMVA, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches, gens, loads, shunts };
+  return flatten(m);
 }
 
-export function modelToCase(m) {
+// Sum the generator, load and shunt elements into the bus fields the solver reads. Pure: returns a new model.
+export function flatten(m) {
+  if (!m.gens) return m;
+  const buses = m.buses.map(b => Object.assign({}, b, { pd: 0, qd: 0, gs: 0, bs: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true }));
+  (m.loads || []).forEach(l => { if (l.on && buses[l.bus]) { buses[l.bus].pd += l.p; buses[l.bus].qd += l.q; } });
+  (m.shunts || []).forEach(h => { if (h.on && buses[h.bus]) { buses[h.bus].gs += h.g; buses[h.bus].bs += h.b; } });
+  const per = buses.map(() => []);
+  m.gens.forEach(g => { if (g.on && buses[g.bus]) per[g.bus].push(g); });
+  buses.forEach((b, i) => {
+    const gl = per[i];
+    const slack = gl.find(g => g.mode === 'slack'), pvs = gl.filter(g => g.mode === 'pv'), pqs = gl.filter(g => g.mode === 'pq');
+    b.pg = gl.reduce((a, g) => a + g.p, 0);
+    b.qg = pqs.reduce((a, g) => a + g.q, 0);
+    if (slack) { b.type = 'swing'; b.vm = slack.v; b.va = slack.angle || 0; }
+    else if (pvs.length) { b.type = 'pv'; b.vm = pvs[0].v; }
+    else b.type = 'pq';
+    if (b.type === 'pv' && pvs.every(g => Number.isFinite(g.qmin) && Number.isFinite(g.qmax))) {
+      b.qmin = pvs.reduce((a, g) => a + g.qmin, 0) + b.qg; b.qmax = pvs.reduce((a, g) => a + g.qmax, 0) + b.qg;
+    }
+  });
+  return Object.assign({}, m, { buses });
+}
+
+export function modelToCase(m0) {
+  const m = flatten(m0);
   const buses = m.buses.map(b => {
     const o = { id: b.id, name: b.name, type: b.type, pd: b.pd, qd: b.qd, gs: b.gs, bs: b.bs, vm: b.vm, va: b.va };
     if (b.x !== undefined) { o.x = Math.round(b.x * 10) / 10; o.y = Math.round(b.y * 10) / 10; }
     return o;
   });
-  const gens = [];
-  m.buses.forEach(b => {
-    if (b.type !== 'pq' || b.pg || b.qg) {
-      const g = { bus: b.id, pg: b.pg, qg: b.qg, vg: b.vm, status: b.genOn ? 1 : 0 };
-      if (b.qmax !== null && b.qmax !== undefined) { g.qmax = b.qmax; g.qmin = b.qmin; }
-      gens.push(g);
-    }
+  const id = i => m.buses[i].id;
+  const gens = (m0.gens || []).map(g => {
+    const o = { bus: id(g.bus), name: g.name, mode: g.mode, pg: g.p, qg: g.q, vg: g.v, angle: g.angle, status: g.on ? 1 : 0 };
+    if (Number.isFinite(g.qmax)) { o.qmax = g.qmax; o.qmin = g.qmin; }
+    return o;
   });
-  const branches = m.branches.map(br => ({
-    from: m.buses[br.from].id, to: m.buses[br.to].id, r: br.r, x: br.x, b: br.b, tap: br.tap, shift: br.shift,
-    rate: br.rate, status: br.on ? 1 : 0,
-  }));
-  return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches: branches, gens };
+  const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, p: l.p, q: l.q, status: l.on ? 1 : 0 }));
+  const shunts = (m0.shunts || []).map(h => ({ bus: id(h.bus), name: h.name, g: h.g, b: h.b, status: h.on ? 1 : 0 }));
+  const branches = m.branches.map(br => {
+    const o = { from: id(br.from), to: id(br.to), r: br.r, x: br.x, b: br.b, tap: br.tap, shift: br.shift, rate: br.rate, status: br.on ? 1 : 0 };
+    if (br.kind) o.kind = br.kind;
+    return o;
+  });
+  return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches, gens, loads, shunts };
 }
 
 // Minimal MATPOWER .m reader (bus, gen, branch matrices, baseMVA)
@@ -348,6 +377,7 @@ export function branchFlows(m, vm, vaDeg) {
 }
 
 export function solve(m, opts = {}) {
+  m = flatten(m);
   const o = Object.assign({ method: 'newton', tol: 1e-8, flat: defaults.flat, qLimits: false, maxOuter: 20 }, opts);
   if (o.maxIter === undefined) o.maxIter = { newton: 30, fast_decoupled: 100, gauss_seidel: 20000 }[o.method];
   validate(m);
@@ -377,7 +407,8 @@ export function solve(m, opts = {}) {
 }
 
 // ---------- studies ----------
-export function nMinus1(m, { vmin = m.vmin || 0.95, vmax = m.vmax || 1.05, method = 'newton', generators = true, qLimits = false } = {}) {
+export function nMinus1(m0, { vmin = m0.vmin || 0.95, vmax = m0.vmax || 1.05, method = 'newton', generators = true, qLimits = false } = {}) {
+  const m = flatten(m0);
   const out = [];
   const cases = [];
   // buses that already violate the limits in the intact network are not counted again in each outage
@@ -387,14 +418,14 @@ export function nMinus1(m, { vmin = m.vmin || 0.95, vmax = m.vmax || 1.05, metho
     m.buses.forEach((b, i) => { const reg = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(i in r0.qLimited)); if (!reg && (r0.vm[i] < vmin || r0.vm[i] > vmax)) pre.add(i); });
   } catch (e) { /* base case without solution: nothing to exclude */ }
   m.branches.forEach((br, k) => { if (br.on) cases.push(['line', k]); });
-  if (generators) m.buses.forEach((b, i) => { if (b.type === 'pv' && b.genOn && b.pg > 0) cases.push(['generator', i]); });
+  if (generators) (m0.gens || []).map((g, k) => [g, k]).sort((a, b) => a[0].bus - b[0].bus || a[1] - b[1]).forEach(([g, k]) => { if (g.on && g.mode === 'pv' && g.p > 0) cases.push(['generator', k]); });
   for (const [kind, idx] of cases) {
-    const m2 = cloneModel(m);
+    const m2 = cloneModel(m0);
     let name;
     if (kind === 'line') { m2.branches[idx].on = false; name = m.buses[m.branches[idx].from].name + '-' + m.buses[m.branches[idx].to].name; }
-    else { m2.buses[idx].genOn = false; name = m.buses[idx].name; }
+    else { m2.gens[idx].on = false; name = m0.gens[idx].name + ' (' + m.buses[m0.gens[idx].bus].name + ')'; }
     const c = { kind, index: idx, element: name, status: 'ok', violations: [], overloads: [], vmin: null, vminBus: null, loss: null };
-    if (islands(m2).length > 1) { c.status = 'islanded'; out.push(c); continue; }
+    if (islands(flatten(m2)).length > 1) { c.status = 'islanded'; out.push(c); continue; }
     let r;
     try { r = solve(m2, { method, qLimits }); } catch (e) { c.status = 'no_convergence'; out.push(c); continue; }
     c.loss = r.totalLoss;
@@ -413,10 +444,19 @@ export function nMinus1(m, { vmin = m.vmin || 0.95, vmax = m.vmax || 1.05, metho
   return out;
 }
 
+// Multiply every load (and, optionally, the active power of every PV generator) by lam, in place.
+export function scaleModel(m, lam, scaleGeneration = true) {
+  if (m.gens) {
+    m.loads.forEach(l => { l.p *= lam; l.q *= lam; });
+    if (scaleGeneration) m.gens.forEach(g => { if (g.mode === 'pv') g.p *= lam; });
+  } else m.buses.forEach(b => { b.pd *= lam; b.qd *= lam; if (scaleGeneration && b.type === 'pv') b.pg *= lam; });
+  return m;
+}
+
 export function loadingMargin(m, { method = 'newton', step = 0.05, tolLambda = 1e-3, maxLambda = 20, scaleGeneration = true } = {}) {
   const run = lam => {
     const m2 = cloneModel(m);
-    m2.buses.forEach(b => { b.pd *= lam; b.qd *= lam; if (scaleGeneration && b.type === 'pv') b.pg *= lam; });
+    scaleModel(m2, lam, scaleGeneration);
     try { return solve(m2, { method }); } catch (e) { return null; }
   };
   const pts = [];
@@ -437,5 +477,5 @@ export function loadingMargin(m, { method = 'newton', step = 0.05, tolLambda = 1
     if (!r) hi = mid; else { lo = mid; rec(mid, r); }
   }
   pts.sort((a, b) => a.lambda - b.lambda);
-  return { points: pts, maxLambda: lo, baseLoad: m.buses.reduce((s, b) => s + b.pd, 0) };
+  return { points: pts, maxLambda: lo, baseLoad: flatten(m).buses.reduce((s, b) => s + b.pd, 0) };
 }

@@ -1,6 +1,7 @@
 import {
-  METHODS, cloneModel, modelFromCase, modelToCase, parseMatpower, buildYbus, solve, defaults, branchFlows, nMinus1, loadingMargin, islands,
+  METHODS, cloneModel, modelFromCase, modelToCase, parseMatpower, buildYbus, solve, defaults, branchFlows, nMinus1, loadingMargin, islands, flatten, scaleModel,
 } from './loadflow.js';
+import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf } from './edit.js';
 import { STR } from './i18n.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
@@ -11,7 +12,7 @@ const CASES = [['three_bus', '3-bus 20 kV (TP)'], ['ieee14', 'IEEE 14-bus'], ['i
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
   caseName: 'three_bus', model: null, res: null, err: null, base: null,
-  method: 'newton', qLimits: false, tool: 'select', sel: null, pending: null,
+  method: 'newton', qLimits: false, tool: 'select', sel: [], pending: null, clip: null, band: null,
   lam: 1, lamGen: true, outage: null,
   flows: null, angles: false, names: true, heatBus: 'v', heatLine: 'load',
   tab: 'results', stepIter: 0, playing: null,
@@ -28,15 +29,19 @@ const f = (x, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : '-');
 const VLIM = () => [S.n1.vmin, S.n1.vmax];
 
 // ---------- model helpers ----------
-function scenarioModel() {
+function scenarioBase() { // model with the load multiplier applied but no outage
   const m = cloneModel(S.model);
-  if (S.lam !== 1) m.buses.forEach(b => { b.pd *= S.lam; b.qd *= S.lam; if (S.lamGen && b.type === 'pv') b.pg *= S.lam; });
+  if (S.lam !== 1) scaleModel(m, S.lam, S.lamGen);
+  return m;
+}
+function withOutage(m) {
   if (S.outage) {
     if (S.outage.kind === 'line') m.branches[S.outage.index].on = false;
-    else m.buses[S.outage.index].genOn = false;
+    else m.gens[S.outage.index].on = false;
   }
   return m;
 }
+function scenarioModel() { return flatten(withOutage(scenarioBase())); }
 function bname(m, i) { return m.buses[i].name; }
 function layoutIfMissing(m) {
   if (m.buses.every(b => b.x !== undefined && b.y !== undefined)) return;
@@ -80,7 +85,7 @@ function updateUndo() { $('#btn-undo').disabled = S.histIdx <= 0; $('#btn-redo')
 function undoRedo(d) {
   const i = S.histIdx + d; if (i < 0 || i >= S.hist.length) return;
   S.histIdx = i; S.model = JSON.parse(S.hist[i]);
-  if (S.sel && ((S.sel.type === 'bus' && !S.model.buses[S.sel.i]) || (S.sel.type === 'br' && !S.model.branches[S.sel.i]))) S.sel = null;
+  pruneSel();
   updateUndo(); recompute();
 }
 
@@ -153,7 +158,7 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     if (S.heatLine === 'loss') { ratio = cr = fl && br.on && maxLoss > 0 ? Math.sqrt(Math.max(0, fl.loss) / maxLoss) : 0; }
     const col = !br.on ? (light ? '#9ca3af' : '#475569') : (R ? lColor(cr) : (light ? '#6b7280' : '#64748b'));
     const w = br.on ? 2.2 + (R && maxS > 0 ? 4.5 * Math.sqrt(fl.s / maxS) : 0) : 1.6;
-    const sel = S.sel && S.sel.type === 'br' && S.sel.i === k;
+    const sel = isSel('br', k);
     const tip = `${esc(a.name)}-${esc(b.name)}` + (fl && br.on ? `  P ${f(fl.pf, 2)} MW  Q ${f(fl.qf, 2)} Mvar  S ${f(fl.s, 1)} MVA  loss ${f(fl.loss, 3)} MW` : '  (out of service)');
     if (sel) out += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#38bdf8" stroke-width="${w + 8}" stroke-opacity=".28" stroke-linecap="round"/>`;
     out += `<g data-br="${k}" style="cursor:pointer"><title>${tip}</title>` +
@@ -164,7 +169,7 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
       out += `<line class="flow ${fwd ? '' : 'rev'}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${light ? '#fff' : '#f8fafc'}" stroke-opacity=".75" stroke-width="${Math.max(1.4, w * 0.35).toFixed(1)}" stroke-linecap="round" pointer-events="none"/>`;
     }
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    if (br.tap !== 1 || br.shift !== 0) {
+    if (br.kind === 'trafo' || br.tap !== 1 || br.shift !== 0) {
       const ang = Math.atan2(b.y - a.y, b.x - a.x), ux = Math.cos(ang) * 5, uy = Math.sin(ang) * 5;
       out += `<circle cx="${mx - ux}" cy="${my - uy}" r="8" fill="${light ? '#fff' : '#0b1220'}" stroke="${col}" stroke-width="2"/><circle cx="${mx + ux}" cy="${my + uy}" r="8" fill="${light ? '#fff' : '#0b1220'}" stroke="${col}" stroke-width="2"/>`;
     }
@@ -181,22 +186,48 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     const [lo, hi] = VLIM();
     const regulated = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(R && R.qLimited && i in R.qLimited));
     const bad = v !== null && !regulated && (v < lo || v > hi);
-    const sel = S.sel && S.sel.type === 'bus' && S.sel.i === i;
+    const sel = isSel('bus', i);
     const pend = S.pending === i;
     const R0 = 13;
     out += `<g data-bus="${i}" style="cursor:${S.tool === 'select' ? 'grab' : 'pointer'}">`;
     if (sel || pend) out += `<circle cx="${b.x}" cy="${b.y}" r="${R0 + 8}" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>`;
-    // generator symbol
-    if (b.type !== 'pq' || b.pg || b.qg) {
-      const on = b.genOn || b.type === 'swing';
-      out += `<line x1="${b.x}" y1="${b.y - R0}" x2="${b.x}" y2="${b.y - 27}" stroke="${on ? ink : muted}" stroke-width="1.6"/><circle cx="${b.x}" cy="${b.y - 37}" r="10" fill="${light ? '#fff' : '#0b1220'}" stroke="${on ? '#fbbf24' : muted}" stroke-width="2"/><text x="${b.x}" y="${b.y - 33.5}" text-anchor="middle" font-size="11" fill="${on ? '#fbbf24' : muted}" font-weight="700">${b.type === 'swing' ? 'S' : 'G'}</text>`;
-      if (R && on) out += `<text x="${b.x + 15}" y="${b.y - 34}" font-size="10" fill="${muted}" font-family="ui-monospace,monospace">${f(R.pGen ? R.pGen[i] : b.pg, 0)}</text>`;
-    }
-    // load arrow
-    if (b.pd || b.qd) {
-      out += `<line x1="${b.x}" y1="${b.y + R0}" x2="${b.x}" y2="${b.y + 26}" stroke="${ink}" stroke-width="1.6"/><path d="M${b.x - 6} ${b.y + 25}L${b.x + 6} ${b.y + 25}L${b.x} ${b.y + 34}Z" fill="${ink}"/><text x="${b.x + 9}" y="${b.y + 34}" font-size="10" fill="${muted}" font-family="ui-monospace,monospace">${f(b.pd * (interactive ? S.lam : 1), b.pd < 10 ? 1 : 0)}</text>`;
-    }
-    if (b.bs || b.gs) out += `<g stroke="${ink}" stroke-width="1.6"><line x1="${b.x + R0}" y1="${b.y + 6}" x2="${b.x + 22}" y2="${b.y + 12}"/><line x1="${b.x + 17}" y1="${b.y + 6}" x2="${b.x + 29}" y2="${b.y + 6}"/><line x1="${b.x + 17}" y1="${b.y + 11}" x2="${b.x + 29}" y2="${b.y + 11}"/></g>`;
+    // elements: generators above, loads below, shunts lower left; several per bus fan out
+    const pos = (ang, d) => [b.x + d * Math.cos(ang * Math.PI / 180), b.y + d * Math.sin(ang * Math.PI / 180)];
+    const panel = light ? '#fff' : '#0b1220';
+    const fan = (list, base, gap) => list.map((k, n) => [k, base + (n - (list.length - 1) / 2) * gap]);
+    const here = (arr) => arr.map((e, k) => (e.bus === i ? k : -1)).filter(k => k >= 0);
+    fan(here(m.gens), -90, 46).forEach(([k, ang]) => {
+      const g = m.gens[k], on = g.on, [sx, sy] = pos(ang, R0), [ex, ey] = pos(ang, 27), [cx, cy] = pos(ang, 37), [lx, ly] = pos(ang, 55);
+      const col = on ? '#fbbf24' : muted, sl = g.mode === 'slack';
+      let pv = g.p;
+      if (sl && R) pv = R.pGen[i] - m.gens.filter((o, q) => q !== k && o.on && o.bus === i && o.mode !== 'slack').reduce((a2, o) => a2 + o.p, 0);
+      out += `<g data-gen="${k}" style="cursor:pointer"><title>${esc(g.name)}  ${g.mode}  P ${f(pv, 1)} MW${on ? '' : ' (out of service)'}</title>` +
+        (isSel('gen', k) ? `<circle cx="${cx}" cy="${cy}" r="17" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>` : '') +
+        `<circle cx="${cx}" cy="${cy}" r="14" fill="transparent"/><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${on ? ink : muted}" stroke-width="1.6"/>` +
+        `<circle cx="${cx}" cy="${cy}" r="10" fill="${panel}" stroke="${col}" stroke-width="2" ${on ? '' : 'stroke-dasharray="3 3"'}/><text x="${cx}" y="${cy + 3.8}" text-anchor="middle" font-size="11" fill="${col}" font-weight="700" pointer-events="none">${sl ? 'S' : g.mode === 'pq' ? 'P' : 'G'}</text>` +
+        (on && R ? `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(pv, 0)}</text>` : '') + '</g>';
+    });
+    fan(here(m.loads), 90, 46).forEach(([k, ang]) => {
+      const l = m.loads[k], on = l.on, [sx, sy] = pos(ang, R0), [ex, ey] = pos(ang, 27), [lx, ly] = pos(ang, 46), [cx, cy] = pos(ang, 22);
+      const col = on ? ink : muted, ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
+      const [tx, ty] = pos(ang, 36);
+      out += `<g data-load="${k}" style="cursor:pointer"><title>${esc(l.name)}  P ${f(l.p, 1)} MW  Q ${f(l.q, 1)} Mvar${on ? '' : ' (out of service)'}</title>` +
+        (isSel('load', k) ? `<circle cx="${cx + ux * 6}" cy="${cy + uy * 6}" r="19" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>` : '') +
+        `<circle cx="${cx + ux * 6}" cy="${cy + uy * 6}" r="15" fill="transparent"/><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="1.6" ${on ? '' : 'stroke-dasharray="3 3"'}/>` +
+        `<path d="M${ex - uy * 6} ${ey + ux * 6}L${ex + uy * 6} ${ey - ux * 6}L${tx} ${ty}Z" fill="${on ? ink : 'none'}" stroke="${col}" stroke-width="1.4"/>` +
+        (on ? `<text x="${lx + ux * 6}" y="${ly + uy * 6 + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(l.p, l.p < 10 ? 1 : 0)}</text>` : '') + '</g>';
+    });
+    fan(here(m.shunts), 150, 34).forEach(([k, ang]) => {
+      const h = m.shunts[k], on = h.on, [sx, sy] = pos(ang, R0), [ex, ey] = pos(ang, 24), [lx, ly] = pos(ang, 46), ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
+      const col = on ? ink : muted, nx = -uy, ny = ux;
+      const [p1x, p1y] = pos(ang, 24), [p2x, p2y] = pos(ang, 29), [gx, gy] = pos(ang, 36);
+      out += `<g data-sh="${k}" style="cursor:pointer"><title>${esc(h.name)}  B ${f(h.b, 1)} Mvar  G ${f(h.g, 2)} MW${on ? '' : ' (out of service)'}</title>` +
+        (isSel('sh', k) ? `<circle cx="${p1x}" cy="${p1y}" r="19" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>` : '') +
+        `<circle cx="${p1x}" cy="${p1y}" r="15" fill="transparent"/><g stroke="${col}" stroke-width="1.6" ${on ? '' : 'stroke-dasharray="3 3"'}><line x1="${sx}" y1="${sy}" x2="${ex}" y2="${ey}"/>` +
+        `<line x1="${p1x - nx * 7}" y1="${p1y - ny * 7}" x2="${p1x + nx * 7}" y2="${p1y + ny * 7}"/><line x1="${p2x - nx * 7}" y1="${p2y - ny * 7}" x2="${p2x + nx * 7}" y2="${p2y + ny * 7}"/>` +
+        `<line x1="${p2x}" y1="${p2y}" x2="${gx}" y2="${gy}"/><line x1="${gx - nx * 6}" y1="${gy - ny * 6}" x2="${gx + nx * 6}" y2="${gy + ny * 6}"/></g>` +
+        (on ? `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(h.b, 0)}</text>` : '') + '</g>';
+    });
     const swing = b.type === 'swing';
     out += swing ? `<rect x="${b.x - R0}" y="${b.y - R0}" width="${2 * R0}" height="${2 * R0}" rx="5" fill="${fill}" stroke="${bad ? '#ef4444' : edge}" stroke-width="${bad ? 3 : 2}"/>` :
       `<circle cx="${b.x}" cy="${b.y}" r="${R0}" fill="${fill}" stroke="${bad ? '#ef4444' : edge}" stroke-width="${bad ? 3 : 2}"/>`;
@@ -207,6 +238,7 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     if (S.names && String(b.name) !== String(b.id)) out += `<text x="${b.x + R0 + 4}" y="${b.y + 11}" font-size="10" fill="${muted}" pointer-events="none">${esc(b.name)}</text>`;
     out += '</g>';
   });
+  if (interactive && S.band) { const b = S.band; out += `<rect x="${Math.min(b.x0, b.x1)}" y="${Math.min(b.y0, b.y1)}" width="${Math.abs(b.x1 - b.x0)}" height="${Math.abs(b.y1 - b.y0)}" fill="#38bdf8" fill-opacity=".12" stroke="#38bdf8" stroke-dasharray="5 4" pointer-events="none"/>`; }
   svgEl.innerHTML = out;
 }
 
@@ -251,48 +283,95 @@ function renderBanner() {
     if (ql.length) { el.classList.add('warn'); h += `<div>${t('qhit', { list: ql.map(i => esc(m.buses[i].name) + ' ' + R.qLimited[i]).join(', ') })}</div>`; }
   }
   if (S.outage) {
-    const m = S.model, nm = S.outage.kind === 'line' ? t('n1_line', { x: `${esc(bname(m, m.branches[S.outage.index].from))}-${esc(bname(m, m.branches[S.outage.index].to))}` }) : t('n1_gen', { x: esc(bname(m, S.outage.index)) });
+    const m = S.model, nm = S.outage.kind === 'line' ? t('n1_line', { x: `${esc(bname(m, m.branches[S.outage.index].from))}-${esc(bname(m, m.branches[S.outage.index].to))}` }) : t('n1_gen', { x: esc(m.gens[S.outage.index].name + ' (' + bname(m, m.gens[S.outage.index].bus) + ')') });
     h += `<div>${t('preview', { x: nm })} <button id="btn-reset-out">${t('preview_reset')}</button></div>`;
   }
   el.innerHTML = h;
   const rb = $('#btn-reset-out'); if (rb) rb.onclick = () => { S.outage = null; recompute(); };
 }
 
+// ---------- selection ----------
+const isSel = (type, i) => S.sel.some(s => s.type === type && s.i === i);
+const one = () => (S.sel.length === 1 ? S.sel[0] : null);
+const ITEM = { bus: 'buses', gen: 'gens', load: 'loads', sh: 'shunts', br: 'branches' };
+function pruneSel() { S.sel = S.sel.filter(s => S.model[ITEM[s.type]] && S.model[ITEM[s.type]][s.i]); }
+function itemOf(el) {
+  const g = el.closest('[data-bus],[data-gen],[data-load],[data-sh],[data-br]'); if (!g) return null;
+  for (const k of ['bus', 'gen', 'load', 'sh', 'br']) if (g.dataset[k] !== undefined) return { type: k, i: +g.dataset[k] };
+  return null;
+}
+function toast(msg) { const el = $('#toast'); el.textContent = msg; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, 3200); }
+function commit() { pushHistory(); recompute(); }
+
 // ---------- inspector ----------
 function fld(label, key, val, type = 'number', step = 'any') {
-  return `<label class="fld"><span>${label}</span><input data-f="${key}" type="${type}" ${type === 'number' ? `step="${step}"` : ''} value="${esc(val)}"></label>`;
+  return `<label class="fld"><span>${label}</span><input data-f="${key}" type="${type}" ${type === 'number' ? `step="${step}"` : ''} value="${esc(val === null || val === undefined || Number.isNaN(val) ? '' : val)}"></label>`;
 }
+const chk = (label, key, v) => `<label class="fld"><span>${label}</span><input type="checkbox" data-f="${key}" ${v ? 'checked' : ''}></label>`;
+const selectFld = (label, key, opts, cur) => `<label class="fld"><span>${label}</span><select data-f="${key}">${opts.map(([v, n]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
+const kv = rows => `<div class="kv">${rows.map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join('')}</div>`;
+const actions = (extra = '') => `<p class="acts">${extra}<button data-act="copy">${t('copy')}</button><button data-act="del" class="danger">${t('delete')}</button></p>`;
+
 function renderInspector() {
-  const m = S.model, el = $('#inspector');
-  const R = S.res;
+  const m = S.model, el = $('#inspector'), R = S.res;
+  pruneSel();
   let h = '';
-  if (S.sel && S.sel.type === 'bus' && m.buses[S.sel.i]) {
-    const i = S.sel.i, b = m.buses[i];
-    h += `<h2>${t('selected_bus', { n: esc(b.name) })}</h2>`;
-    h += fld(t('name'), 'name', b.name, 'text');
-    h += `<label class="fld"><span>${t('type')}</span><select data-f="type">${['swing', 'pv', 'pq'].map(k => `<option value="${k}" ${b.type === k ? 'selected' : ''}>${t(k)}</option>`).join('')}</select></label>`;
-    if (b.type === 'swing') h += fld(t('vm'), 'vm', +b.vm.toFixed(4)) + fld(t('va'), 'va', b.va);
-    if (b.type === 'pv') h += `<label class="fld"><span>${t('gen_on')}</span><input type="checkbox" data-f="genOn" ${b.genOn ? 'checked' : ''}></label>` + fld(t('pg'), 'pg', b.pg) + fld(t('vm'), 'vm', +b.vm.toFixed(4)) +
-      fld(t('qmin'), 'qmin', b.qmin === null ? '' : b.qmin) + fld(t('qmax'), 'qmax', b.qmax === null ? '' : b.qmax);
-    if (b.type === 'pq') h += fld(t('pg'), 'pg', b.pg) + fld(t('qg'), 'qg', b.qg);
-    h += fld(t('pd'), 'pd', b.pd) + fld(t('qd'), 'qd', b.qd) + fld(t('gs'), 'gs', b.gs) + fld(t('bs'), 'bs', b.bs);
+  const it = one();
+  const busOpts = m.buses.map((b, i) => [i, b.name]);
+  if (S.sel.length > 1) {
+    const c = {}; S.sel.forEach(s => { c[s.type] = (c[s.type] || 0) + 1; });
+    h += `<h2>${t('multi_sel', { n: S.sel.length })}</h2><p class="note">${['bus', 'gen', 'load', 'sh', 'br'].filter(k => c[k]).map(k => `${c[k]} ${t('n_' + k)}`).join(', ')}</p><p class="note">${t('multi_hint')}</p>` + actions();
+  } else if (it && it.type === 'bus') {
+    const i = it.i, b = m.buses[i];
+    h += `<h2>${t('selected_bus', { n: esc(b.name) })}</h2>` + fld(t('name'), 'name', b.name, 'text');
+    const here = (list, type, label) => m[list].map((e, k) => e.bus === i ? `<button class="chip-btn ${e.on ? '' : 'off'}" data-pick="${type}:${k}">${label} ${esc(e.name)}</button>` : '').join('');
+    h += `<h3>${t('elements')}</h3><div class="chips">${here('gens', 'gen', 'G')}${here('loads', 'load', 'L')}${here('shunts', 'sh', 'Sh')}</div>`;
+    h += `<p class="acts"><button data-add="gen">+ ${t('pal_gen')}</button><button data-add="load">+ ${t('pal_load')}</button><button data-add="sh">+ ${t('pal_shunt')}</button></p>`;
     if (R) {
-      h += `<h3>${t('result_here')}</h3><div class="kv"><span>V</span><span>${f(R.vm[i], 4)} pu</span><span>${t('va')}</span><span>${f(R.va[i], 3)}°</span>` +
-        `<span>${t('col_pg')}</span><span>${f(R.pGen[i], 2)}</span><span>${t('col_qg')}</span><span>${f(R.qGen[i], 2)}</span></div>`;
+      const bs = S.scn.buses[i];
+      h += `<h3>${t('result_here')}</h3>` + kv([['V', f(R.vm[i], 4) + ' pu'], [t('va'), f(R.va[i], 3) + '°'], [t('col_pg'), f(R.pGen[i], 2)], [t('col_qg'), f(R.qGen[i], 2)], [t('type'), t(bs.type)], [t('pd'), f(bs.pd, 2)], [t('qd'), f(bs.qd, 2)]]);
     }
-    h += `<p><button data-act="del" class="danger">${t('delete')}</button></p>`;
-  } else if (S.sel && S.sel.type === 'br' && m.branches[S.sel.i]) {
-    const k = S.sel.i, br = m.branches[k];
-    h += `<h2>${t('selected_line', { n: esc(bname(m, br.from)) + ' – ' + esc(bname(m, br.to)) })}</h2>`;
-    h += `<label class="fld"><span>${t('status')}</span><input type="checkbox" data-f="on" ${br.on ? 'checked' : ''}></label>`;
+    h += actions();
+  } else if (it && it.type === 'gen') {
+    const g = m.gens[it.i];
+    h += `<h2>${t('selected_gen', { n: esc(g.name) })}</h2>` + fld(t('name'), 'name', g.name, 'text') + selectFld(t('attach'), 'bus', busOpts, g.bus) +
+      selectFld(t('mode'), 'mode', [['slack', t('mode_slack')], ['pv', t('mode_pv')], ['pq', t('mode_pq')]], g.mode) + chk(t('status'), 'on', g.on);
+    if (g.mode !== 'slack') h += fld(t('p_mw'), 'p', g.p);
+    if (g.mode === 'pq') h += fld(t('q_mvar'), 'q', g.q);
+    if (g.mode !== 'pq') h += fld(t('v_set'), 'v', +Number(g.v).toFixed(5));
+    if (g.mode === 'slack') h += fld(t('angle_deg'), 'angle', g.angle);
+    if (g.mode === 'pv') h += fld(t('qmin'), 'qmin', g.qmin) + fld(t('qmax'), 'qmax', g.qmax) + `<p class="note">${t('qlim_note')}</p>`;
+    if (R && g.on) {
+      const b = g.bus, others = m.gens.filter((x, k) => k !== it.i && x.on && x.bus === b && x.mode !== 'slack').reduce((a, x) => a + x.p, 0);
+      if (g.mode === 'slack') h += `<h3>${t('result_here')}</h3>` + kv([[t('col_pg'), f(R.pGen[b] - others, 2)], [t('col_qg'), f(R.qGen[b], 2)], ['V', f(R.vm[b], 4)]]);
+      else h += `<h3>${t('result_here')}</h3>` + kv([['V', f(R.vm[b], 4)], [t('col_qg') + ' (' + t('bus') + ')', f(R.qGen[b], 2)]]);
+    }
+    h += actions();
+  } else if (it && it.type === 'load') {
+    const l = m.loads[it.i];
+    h += `<h2>${t('selected_load', { n: esc(l.name) })}</h2>` + fld(t('name'), 'name', l.name, 'text') + selectFld(t('attach'), 'bus', busOpts, l.bus) + chk(t('status'), 'on', l.on) + fld(t('p_mw'), 'p', l.p) + fld(t('q_mvar'), 'q', l.q);
+    if (R) h += `<h3>${t('result_here')}</h3>` + kv([['V', f(R.vm[l.bus], 4) + ' pu'], ['S', f(Math.hypot(l.p * S.lam, l.q * S.lam), 2) + ' MVA']]);
+    h += actions();
+  } else if (it && it.type === 'sh') {
+    const s = m.shunts[it.i];
+    h += `<h2>${t('selected_sh', { n: esc(s.name) })}</h2>` + fld(t('name'), 'name', s.name, 'text') + selectFld(t('attach'), 'bus', busOpts, s.bus) + chk(t('status'), 'on', s.on) + fld(t('b_mvar'), 'b', s.b) + fld(t('g_mw'), 'g', s.g);
+    if (R && s.on) { const v = R.vm[s.bus]; h += `<h3>${t('result_here')}</h3>` + kv([['V', f(v, 4) + ' pu'], ['Q', f(s.b * v * v, 2) + ' Mvar'], ['P', f(s.g * v * v, 3) + ' MW']]); }
+    h += actions();
+  } else if (it && it.type === 'br') {
+    const k = it.i, br = m.branches[k], trafo = br.kind === 'trafo';
+    h += `<h2>${t(trafo ? 'selected_trafo' : 'selected_line', { n: esc(bname(m, br.from)) + ' – ' + esc(bname(m, br.to)) })}</h2>`;
+    h += selectFld(t('kind'), 'kind', [['line', t('pal_line')], ['trafo', t('pal_trafo')]], trafo ? 'trafo' : 'line') + chk(t('status'), 'on', br.on);
+    h += selectFld(t('from'), 'from', busOpts, br.from) + selectFld(t('to'), 'to', busOpts, br.to);
     h += fld(t('r'), 'r', +br.r.toPrecision(6)) + fld(t('x'), 'x', +br.x.toPrecision(6)) + fld(t('b'), 'b', +br.b.toPrecision(6)) + fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
     if (R && br.on) {
       const fl = R.flows[k];
-      h += `<h3>${t('result_here')}</h3><div class="kv"><span>${t('col_pf')}</span><span>${f(fl.pf, 2)}</span><span>${t('col_qf')}</span><span>${f(fl.qf, 2)}</span><span>${t('col_pt')}</span><span>${f(fl.pt, 2)}</span><span>${t('col_qt')}</span><span>${f(fl.qt, 2)}</span><span>${t('col_loss')}</span><span>${f(fl.loss, 3)}</span><span>${t('col_s')}</span><span>${f(fl.s, 1)}</span></div>`;
+      h += `<h3>${t('result_here')}</h3>` + kv([[t('col_pf'), f(fl.pf, 2)], [t('col_qf'), f(fl.qf, 2)], [t('col_pt'), f(fl.pt, 2)], [t('col_qt'), f(fl.qt, 2)], [t('col_loss'), f(fl.loss, 3)], [t('col_s'), f(fl.s, 1)]]);
     }
-    h += `<p><button data-act="del" class="danger">${t('delete')}</button></p>`;
+    h += actions();
   } else {
-    h += `<h2>${esc(m.name || '')}</h2><div class="kv"><span>${t('bus')}</span><span>${m.buses.length}</span><span>${t('line')}</span><span>${m.branches.length}</span><span>Base</span><span>${m.baseMVA} MVA</span></div>`;
+    h += `<h2>${t('sys_title')}</h2>` + fld(t('name'), 'sys.name', m.name || '', 'text') + fld(t('base_mva'), 'sys.baseMVA', m.baseMVA) + fld(t('vmin_lim'), 'sys.vmin', S.n1.vmin) + fld(t('vmax_lim'), 'sys.vmax', S.n1.vmax);
+    h += `<p class="note">${t('base_note')}</p>`;
+    h += kv([[t('bus'), m.buses.length], [t('line'), m.branches.length], [t('pal_gen'), m.gens.length], [t('pal_load'), m.loads.length], [t('pal_shunt'), m.shunts.length]]);
     if (m.source) h += `<p class="note" style="color:var(--muted);font-size:12px">${esc(m.source)}</p>`;
     h += `<h3>${t('help_title')}</h3><ul class="help">${t('help').map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
   }
@@ -301,93 +380,166 @@ function renderInspector() {
     inp.addEventListener('input', () => applyField(inp, false));
     inp.addEventListener('change', () => applyField(inp, true));
   });
-  const d = el.querySelector('[data-act=del]'); if (d) d.onclick = () => deleteSel();
+  el.querySelectorAll('[data-act=del]').forEach(b => { b.onclick = () => deleteSel(); });
+  el.querySelectorAll('[data-act=copy]').forEach(b => { b.onclick = () => { copySel(); pasteSel(); }; });
+  el.querySelectorAll('[data-pick]').forEach(b => { b.onclick = () => { const [ty, i] = b.dataset.pick.split(':'); S.sel = [{ type: ty, i: +i }]; renderAll(); }; });
+  el.querySelectorAll('[data-add]').forEach(b => { b.onclick = () => { const bus = one().i, ty = b.dataset.add; S.sel = [ty === 'gen' ? addGen(S.model, bus) : ty === 'load' ? addLoad(S.model, bus) : addShunt(S.model, bus)]; commit(); }; });
 }
-function applyField(inp, commit) {
+function applyField(inp, doCommit) {
   const m = S.model, key = inp.dataset.f;
-  const tgt = S.sel.type === 'bus' ? m.buses[S.sel.i] : m.branches[S.sel.i];
   let val;
   if (inp.type === 'checkbox') val = inp.checked;
   else if (inp.type === 'text' || inp.tagName === 'SELECT') val = inp.value;
   else if (inp.value.trim() === '') val = (key === 'qmin' || key === 'qmax') ? null : NaN;
   else val = parseFloat(inp.value);
   if (typeof val === 'number' && !Number.isFinite(val)) return;
-  if (key === 'type') {
-    if (val === 'swing') m.buses.forEach(b => { if (b.type === 'swing') b.type = 'pv'; });
-    tgt.type = val;
-    if (val === 'pv' && !tgt.genOn) tgt.genOn = true;
-    commit = true;
-  } else if ((key === 'qmin' || key === 'qmax')) {
-    tgt[key] = val;
-    if (tgt.qmin === null && tgt.qmax !== null) tgt.qmin = -9999; if (tgt.qmax === null && tgt.qmin !== null) tgt.qmax = 9999;
-  } else if (key === 'tap' && val === 0) return;
+  if (key.startsWith('sys.')) {
+    const k = key.slice(4);
+    if (k === 'name') m.name = val;
+    else if (k === 'baseMVA') { if (val <= 0) return; m.baseMVA = val; }
+    else { const nv = Object.assign({}, S.n1); nv[k] = val; if (nv.vmin > 0 && nv.vmax > nv.vmin) { S.n1[k] = val; m[k] = val; } else return; }
+    if (doCommit) pushHistory();
+    recompute(); return;
+  }
+  const it = one(); if (!it) return;
+  const tgt = m[ITEM[it.type]][it.i];
+  if (!tgt) return;
+  if (['bus', 'from', 'to'].includes(key) && it.type !== 'bus') {
+    val = +val;
+    if (it.type === 'br') { const other = key === 'from' ? tgt.to : tgt.from; if (val === other) return; }
+    tgt[key] = val; doCommit = true;
+  } else if (key === 'kind') { if (val === 'trafo') tgt.kind = 'trafo'; else delete tgt.kind; doCommit = true; }
+  else if (key === 'mode') {
+    if (val === 'slack') m.gens.forEach(g => { if (g.mode === 'slack') g.mode = 'pv'; });
+    tgt.mode = val; doCommit = true;
+    if (val === 'pv' && (tgt.qmin === null || tgt.qmax === null)) { /* limits stay optional */ }
+  } else if (key === 'qmin' || key === 'qmax') { tgt[key] = val; if (tgt.qmin === null && tgt.qmax !== null) tgt.qmin = -9999; if (tgt.qmax === null && tgt.qmin !== null) tgt.qmax = 9999; }
+  else if (key === 'tap' && val === 0) return;
   else tgt[key] = val;
-  if (commit) pushHistory();
-  const keepFocus = !commit && inp.type !== 'checkbox' ? inp : null;
-  recompute({ keep: keepFocus });
+  if (doCommit) pushHistory();
+  recompute();
 }
 
 function deleteSel() {
-  if (!S.sel) return;
+  if (!S.sel.length) return;
+  deleteItems(S.model, S.sel);
+  S.sel = []; S.outage = null; commit();
+}
+function copySel() { S.clip = S.sel.map(s => Object.assign({}, s)); if (S.clip.length) toast(t('copied', { n: S.clip.length })); }
+function pasteSel() {
+  const items = S.clip && S.clip.length ? S.clip : S.sel;
+  if (!items.length) return;
   const m = S.model;
-  if (S.sel.type === 'bus') {
-    const i = S.sel.i;
-    m.buses.splice(i, 1);
-    m.branches = m.branches.filter(br => br.from !== i && br.to !== i);
-    m.branches.forEach(br => { if (br.from > i) br.from--; if (br.to > i) br.to--; });
-  } else m.branches.splice(S.sel.i, 1);
-  S.sel = null; S.outage = null; pushHistory(); recompute();
+  // a loose generator, load or shunt copied onto the selected bus when one bus is selected
+  const target = one() && one().type === 'bus' ? one().i : null;
+  if (target !== null && items.every(s => ['gen', 'load', 'sh'].includes(s.type))) {
+    S.sel = duplicateItems(m, items);
+    S.sel.forEach(s => { m[ITEM[s.type]][s.i].bus = target; });
+  } else S.sel = duplicateItems(m, items);
+  commit();
 }
 
 // ---------- diagram interaction ----------
-let drag = null;
+let drag = null, palDrag = null;
 function svgPoint(ev) {
   const svg = $('#diagram'), pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
   const p = pt.matrixTransform(svg.getScreenCTM().inverse()); return { x: p.x, y: p.y };
 }
+function place(tool, p, bus) {
+  const m = S.model;
+  if (tool === 'bus') { if (bus === null) { S.sel = [addBus(m, p.x, p.y)]; return true; } toast(t('hint_free_spot')); return false; }
+  if (['gen', 'load', 'shunt'].includes(tool)) {
+    if (bus === null) { toast(t('hint_need_bus')); return false; }
+    S.sel = [tool === 'gen' ? addGen(m, bus) : tool === 'load' ? addLoad(m, bus) : addShunt(m, bus)]; return true;
+  }
+  return false;
+}
 function initDiagram() {
   const svg = $('#diagram');
   svg.addEventListener('pointerdown', ev => {
-    const busEl = ev.target.closest('[data-bus]'), brEl = ev.target.closest('[data-br]');
-    const p = svgPoint(ev);
+    const hit = itemOf(ev.target), p = svgPoint(ev);
+    const busIdx = hit && hit.type === 'bus' ? hit.i : null;
+    const mod = ev.shiftKey || ev.ctrlKey || ev.metaKey;
     if (S.tool === 'select') {
-      if (busEl) {
-        const i = +busEl.dataset.bus; S.sel = { type: 'bus', i };
-        drag = { i, dx: S.model.buses[i].x - p.x, dy: S.model.buses[i].y - p.y, moved: false };
-        svg.setPointerCapture(ev.pointerId); renderInspector(); renderDiagram(svg);
-      } else if (brEl) { S.sel = { type: 'br', i: +brEl.dataset.br }; renderInspector(); renderDiagram(svg); } else { S.sel = null; renderInspector(); renderDiagram(svg); }
-    } else if (S.tool === 'bus') {
-      if (!busEl && !brEl) {
-        const m = S.model, id = Math.max(0, ...m.buses.map(b => +b.id || 0)) + 1;
-        m.buses.push({ id, name: String(id), type: 'pq', pd: 0, qd: 0, gs: 0, bs: 0, vm: 1, va: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: Math.round(p.x), y: Math.round(p.y) });
-        S.sel = { type: 'bus', i: m.buses.length - 1 }; S.tool = 'select'; updateTools(); pushHistory(); recompute();
+      if (hit) {
+        const was = isSel(hit.type, hit.i);
+        if (mod) { S.sel = was ? S.sel.filter(s => !(s.type === hit.type && s.i === hit.i)) : S.sel.concat([hit]); } else if (!was) S.sel = [hit];
+        const movers = [...new Set(S.sel.filter(s => s.type === 'bus').map(s => s.i))];
+        if (hit.type === 'bus' && was !== undefined && isSel('bus', hit.i)) {
+          drag = { ids: movers, start: movers.map(i => ({ x: S.model.buses[i].x, y: S.model.buses[i].y })), p0: p, moved: false, clicked: hit, mod };
+          svg.setPointerCapture(ev.pointerId);
+        }
+        renderInspector(); renderDiagram(svg);
+      } else {
+        S.band = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, add: mod };
+        svg.setPointerCapture(ev.pointerId);
+        if (!mod) { S.sel = []; renderInspector(); }
+        renderDiagram(svg);
       }
-    } else if (S.tool === 'line') {
-      if (busEl) {
-        const i = +busEl.dataset.bus;
-        if (S.pending === null) { S.pending = i; renderDiagram(svg); } else if (S.pending !== i) {
-          S.model.branches.push({ from: S.pending, to: i, r: 0.01, x: 0.1, b: 0, tap: 1, shift: 0, on: true, rate: 0 });
-          S.pending = null; S.sel = { type: 'br', i: S.model.branches.length - 1 }; S.tool = 'select'; updateTools(); pushHistory(); recompute();
+    } else if (S.tool === 'line' || S.tool === 'trafo') {
+      if (busIdx !== null) {
+        if (S.pending === null) { S.pending = busIdx; renderDiagram(svg); } else if (S.pending !== busIdx) {
+          S.sel = [addBranch(S.model, S.pending, busIdx, S.tool)]; S.pending = null; S.tool = 'select'; updateTools(); commit();
         }
       } else { S.pending = null; renderDiagram(svg); }
     } else if (S.tool === 'del') {
-      if (busEl) { S.sel = { type: 'bus', i: +busEl.dataset.bus }; deleteSel(); } else if (brEl) { S.sel = { type: 'br', i: +brEl.dataset.br }; deleteSel(); }
-    }
+      if (hit) { S.sel = [hit]; deleteSel(); }
+    } else if (place(S.tool, p, busIdx)) { S.tool = 'select'; updateTools(); commit(); }
   });
   svg.addEventListener('pointermove', ev => {
-    if (!drag) return;
-    const p = svgPoint(ev), b = S.model.buses[drag.i];
-    b.x = Math.max(20, Math.min(980, Math.round(p.x + drag.dx))); b.y = Math.max(20, Math.min(600, Math.round(p.y + drag.dy))); drag.moved = true;
-    S.scn.buses[drag.i].x = b.x; S.scn.buses[drag.i].y = b.y;
-    renderDiagram(svg);
+    if (drag) {
+      const p = svgPoint(ev), dx = p.x - drag.p0.x, dy = p.y - drag.p0.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+      drag.moved = true;
+      drag.ids.forEach((i, k) => {
+        const x = Math.max(20, Math.min(980, Math.round(drag.start[k].x + dx))), y = Math.max(20, Math.min(600, Math.round(drag.start[k].y + dy)));
+        S.model.buses[i].x = x; S.model.buses[i].y = y; S.scn.buses[i].x = x; S.scn.buses[i].y = y;
+      });
+      renderDiagram(svg);
+    } else if (S.band) { const p = svgPoint(ev); S.band.x1 = p.x; S.band.y1 = p.y; renderDiagram(svg); }
   });
-  const end = ev => { if (drag) { if (drag.moved) pushHistory(); drag = null; try { svg.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ } } };
+  const end = ev => {
+    if (drag) {
+      if (drag.moved) pushHistory(); else if (S.sel.length > 1 && !drag.mod) { S.sel = [drag.clicked]; renderInspector(); renderDiagram(svg); }
+      drag = null;
+    }
+    if (S.band) {
+      const b = S.band; S.band = null;
+      if (Math.hypot(b.x1 - b.x0, b.y1 - b.y0) > 6) {
+        const found = itemsInRect(S.model, b.x0, b.y0, b.x1, b.y1);
+        const keys = new Set(S.sel.map(keyOf));
+        S.sel = b.add ? S.sel.concat(found.filter(s => !keys.has(keyOf(s)))) : found;
+      }
+      renderInspector(); renderDiagram(svg);
+    }
+    try { svg.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+  };
   svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  // palette: click arms a tool; dragging a component from the palette onto the diagram places it there
+  document.querySelectorAll('#tools button').forEach(b => {
+    b.addEventListener('pointerdown', ev => { palDrag = { tool: b.dataset.tool, x: ev.clientX, y: ev.clientY, moved: false }; });
+  });
+  window.addEventListener('pointermove', ev => {
+    if (!palDrag) return;
+    if (Math.hypot(ev.clientX - palDrag.x, ev.clientY - palDrag.y) > 10) { palDrag.moved = true; document.body.classList.add('dragging-comp'); }
+  });
+  window.addEventListener('pointerup', ev => {
+    const pd = palDrag; palDrag = null; document.body.classList.remove('dragging-comp');
+    if (!pd || !pd.moved || ['select', 'del', 'line', 'trafo'].includes(pd.tool)) return;
+    const under = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (!under || !svg.contains(under)) return;
+    const hit = itemOf(under), p = svgPoint(ev);
+    if (place(pd.tool, p, hit && hit.type === 'bus' ? hit.i : null)) { S.tool = 'select'; updateTools(); commit(); }
+    ev.preventDefault();
+  });
 }
 function updateTools() {
   document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === S.tool));
-  if (S.tool !== 'line') S.pending = null;
-  $('#diagram').style.cursor = S.tool === 'bus' ? 'crosshair' : 'default';
+  if (S.tool !== 'line' && S.tool !== 'trafo') S.pending = null;
+  $('#diagram').style.cursor = S.tool === 'select' ? 'default' : 'crosshair';
+  if (S.tool === 'select') $('#toast').hidden = true;
+  const hint = { bus: 'hint_bus', gen: 'hint_gen', load: 'hint_load', shunt: 'hint_shunt', line: 'hint_line', trafo: 'hint_line', del: 'hint_del' }[S.tool];
+  if (hint) toast(t(hint));
 }
 
 // ---------- charts ----------
@@ -426,7 +578,7 @@ function mkTable(heads, rows, opts = {}) {
 }
 function resultsHTML(R, m, forReport) {
   if (!R) return `<p class="note">${t('fail', { why: esc(whyText(S.err || 'x')) })}</p>`;
-  const busRows = m.buses.map((b, i) => `<tr ${!forReport && S.sel && S.sel.type === 'bus' && S.sel.i === i ? 'class="sel"' : ''}><td>${esc(b.name)}</td><td class="l">${t(b.type)}${i in R.qLimited ? ' (' + R.qLimited[i] + ')' : ''}</td><td>${f(R.vm[i], 4)}</td><td>${f(R.va[i], 3)}</td><td>${f(R.pGen[i], 2)}</td><td>${f(R.qGen[i], 2)}</td><td>${f(b.pd, 2)}</td><td>${f(b.qd, 2)}</td></tr>`);
+  const busRows = m.buses.map((b, i) => `<tr ${!forReport && isSel('bus', i) ? 'class="sel"' : ''}><td>${esc(b.name)}</td><td class="l">${t(b.type)}${i in R.qLimited ? ' (' + R.qLimited[i] + ')' : ''}</td><td>${f(R.vm[i], 4)}</td><td>${f(R.va[i], 3)}</td><td>${f(R.pGen[i], 2)}</td><td>${f(R.qGen[i], 2)}</td><td>${f(b.pd, 2)}</td><td>${f(b.qd, 2)}</td></tr>`);
   const sum = k => m.buses.reduce((a, b, i) => a + (k === 'pg' ? R.pGen[i] : k === 'qg' ? R.qGen[i] : k === 'pd' ? b.pd : b.qd), 0);
   busRows.push(`<tr><td><b>${t('total')}</b></td><td></td><td></td><td></td><td><b>${f(sum('pg'), 2)}</b></td><td><b>${f(sum('qg'), 2)}</b></td><td><b>${f(sum('pd'), 2)}</b></td><td><b>${f(sum('qd'), 2)}</b></td></tr>`);
   const maxS = Math.max(0, ...R.flows.map(x => x.s));
@@ -562,17 +714,11 @@ function n1HTML() {
     `<div class="steps"><label>${t('n1_vmin')} <input type="number" id="n1-vmin" step="0.01" value="${S.n1.vmin}" style="width:80px"></label><label>${t('n1_vmax')} <input type="number" id="n1-vmax" step="0.01" value="${S.n1.vmax}" style="width:80px"></label><b>${t('n1_summary', { ok, n: data.length, bad, ng })}</b></div>` +
     mkTable([t('n1_elem'), t('n1_status'), t('n1_lowest'), t('col_loss'), t('n1_viol'), ''], rows, { left: [0, 1, 4] });
 }
-function scenarioBase() { // model with the load multiplier applied but no outage
-  const m = cloneModel(S.model);
-  if (S.lam !== 1) m.buses.forEach(b => { b.pd *= S.lam; b.qd *= S.lam; if (S.lamGen && b.type === 'pv') b.pg *= S.lam; });
-  return m;
-}
-
 function pvHTML() {
-  const m = scenarioBase();
-  if (S.outage) { if (S.outage.kind === 'line') m.branches[S.outage.index].on = false; else m.buses[S.outage.index].genOn = false; }
+  const m0 = scenarioBase(), m = flatten(m0);
+  withOutage(m0);
   let cur;
-  try { cur = loadingMargin(m, { method: S.method, scaleGeneration: S.lamGen }); } catch (e) { return `<p class="note">${t('fail', { why: esc(whyText(String(e.message))) })}</p>`; }
+  try { cur = loadingMargin(m0, { method: S.method, scaleGeneration: S.lamGen }); } catch (e) { return `<p class="note">${t('fail', { why: esc(whyText(String(e.message))) })}</p>`; }
   S.pv = cur;
   const pqIdx = m.buses.map((b, i) => i).filter(i => m.buses[i].type === 'pq');
   if (S.pvBus === null || !m.buses[S.pvBus]) {
@@ -683,10 +829,10 @@ async function loadCase(name) {
   setModel(m, name);
 }
 function setModel(m, name) {
-  S.model = m; S.caseName = name; S.sel = null; S.outage = null; S.lam = 1; $('#lam').value = 1; $('#lam-val').textContent = '1.00';
+  S.model = m; S.caseName = name; S.sel = []; S.outage = null; S.lam = 1; $('#lam').value = 1; $('#lam-val').textContent = '1.00';
   S.n1.vmin = m.vmin || 0.95; S.n1.vmax = m.vmax || 1.05;
   S.hist = [snapshot()]; S.histIdx = 0; S.pvBus = null; S.stepIter = 0; stopPlay();
-  S.flows = m.buses.length <= 14; $('#o-flows').checked = S.flows;
+  S.flows = m.buses.length <= 14; S.clip = null; $('#o-flows').checked = S.flows;
   if (![...$('#sel-case').options].some(o => o.value === name)) { const o = document.createElement('option'); o.value = name; o.textContent = m.name || name; $('#sel-case').appendChild(o); }
   $('#sel-case').value = name; updateUndo(); recompute();
 }
@@ -701,8 +847,8 @@ function renderChrome() {
   $('#btn-import').textContent = t('import'); $('#btn-export').textContent = t('export_json').split(' ')[0] === 'Export' ? 'Export ▾' : 'Exporter ▾';
   const ex = { json: 'export_json', csv: 'export_csv', png: 'export_png', pdf: 'export_pdf' };
   document.querySelectorAll('[data-exp]').forEach(b => { b.textContent = t(ex[b.dataset.exp]); });
-  const tl = { select: 'tool_select', bus: 'tool_bus', line: 'tool_line', del: 'tool_del' };
-  document.querySelectorAll('#tools button').forEach(b => { b.textContent = t(tl[b.dataset.tool]); });
+  const tl = { select: 'pal_select', bus: 'pal_bus', line: 'pal_line', trafo: 'pal_trafo', gen: 'pal_gen', load: 'pal_load', shunt: 'pal_shunt', del: 'tool_del' };
+  document.querySelectorAll('#tools button').forEach(b => { b.innerHTML = `<i class="ic ic-${b.dataset.tool}"></i><span>${t(tl[b.dataset.tool])}</span>`; b.title = t('tip_' + b.dataset.tool); });
   $('#btn-undo').textContent = '↶ ' + t('undo'); $('#btn-redo').textContent = '↷ ' + t('redo'); $('#btn-layout').textContent = t('layout');
   $('#lo-hb').textContent = t('heat_bus'); $('#lo-hl').textContent = t('heat_line');
   $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
@@ -728,7 +874,7 @@ function init() {
   const blank = document.createElement('option'); blank.value = '__blank'; blank.textContent = ''; sel.appendChild(blank);
   renderChrome();
   sel.onchange = () => {
-    if (sel.value === '__blank') { const m = { name: t('new_case'), source: '', baseMVA: 100, buses: [{ id: 1, name: '1', type: 'swing', pd: 0, qd: 0, gs: 0, bs: 0, vm: 1.0, va: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: 300, y: 300 }], branches: [] }; setModel(m, 'blank'); } else loadCase(sel.value);
+    if (sel.value === '__blank') { setModel(blankModel(t('new_case')), 'blank'); } else loadCase(sel.value);
   };
   blank.textContent = ''; blank.remove(); const nb = document.createElement('option'); nb.value = '__blank'; nb.id = 'opt-blank'; sel.appendChild(nb); nb.textContent = '+ ' + t('new_case');
   $('#sel-method').onchange = e => { S.method = e.target.value; recompute(); };
@@ -757,9 +903,15 @@ function init() {
   $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.tab = b.dataset.tab; renderTab(); renderDiagram($('#diagram')); };
   document.addEventListener('keydown', e => {
     if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoRedo(e.shiftKey ? 1 : -1); }
+    const ctl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (ctl && k === 'z') { e.preventDefault(); undoRedo(e.shiftKey ? 1 : -1); }
+    else if (ctl && k === 'y') { e.preventDefault(); undoRedo(1); }
+    else if (ctl && k === 'c') { copySel(); }
+    else if (ctl && k === 'v') { e.preventDefault(); pasteSel(); }
+    else if (ctl && k === 'd') { e.preventDefault(); copySel(); pasteSel(); }
+    else if (ctl && k === 'a') { e.preventDefault(); S.sel = S.model.buses.map((_, i) => ({ type: 'bus', i })).concat(S.model.branches.map((_, i) => ({ type: 'br', i }))); renderAll(); }
     else if (e.key === 'Delete' || e.key === 'Backspace') deleteSel();
-    else if (e.key === 'Escape') { S.tool = 'select'; S.pending = null; updateTools(); renderDiagram($('#diagram')); }
+    else if (e.key === 'Escape') { S.tool = 'select'; S.pending = null; S.sel = []; updateTools(); renderAll(); }
   });
   initDiagram();
   const q = new URLSearchParams(location.search);

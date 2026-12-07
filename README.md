@@ -13,16 +13,20 @@ An AC power flow tool written from scratch: a Python / NumPy package and an inte
 
 | | |
 |---|---|
-| **Network editor** | Add and delete buses and lines, drag buses, set swing / PV / PQ, loads, generation, voltage set points, Q limits, shunts, line R / X / B, transformer tap ratio and phase shift, ratings, line in or out of service. Undo and redo. The solution updates while you type. |
+| **Network editor** | A toolbar of components (bus, line, transformer, generator, load, shunt): click the canvas or a bus, or drag a component from the toolbar onto the diagram. Generators, loads and shunts are elements of their own, any number on any bus, each with its own properties panel (P, Q, V set point, angle, Qmin / Qmax, control mode slack / PV / PQ, in service; line and transformer R, X, B, tap, phase shift, rating; base power). Select several with Shift-click or a drag box, move them together, copy and paste (Ctrl+C / Ctrl+V), delete, undo and redo (Ctrl+Z / Ctrl+Y). The solution updates while you type. |
 | **Cases** | 3-bus 20 kV (the TP network), IEEE 14-bus and IEEE 30-bus from the MATPOWER distribution (taps, shunts, several generators). Import your own JSON case or MATPOWER `.m` file. |
 | **Methods** | Newton-Raphson (polar, analytic Jacobian), fast decoupled (XB) and Gauss-Seidel, with Q-limit switching (PV to PQ) for all three. A comparison tab shows iterations, time and a convergence plot. |
 | **Step by step** | For each method: Ybus as a matrix, the state at each iteration, the mismatch bars, then the Jacobian heat map and correction vector (Newton-Raphson), the constant B' and B'' matrices and the two corrections (fast decoupled) or the per-bus update (Gauss-Seidel), and the convergence plot. Scrub or play the iterations; the diagram shows the intermediate voltages and flows. |
 | **Studies** | N-1 on every line and every non-swing generator (voltage limits, ratings, islanding, no solution). Loading margin and PV curve by stepping all loads up until the flow stops converging. A load multiplier slider on the diagram. |
 | **Output** | Bus colour by voltage or angle, line colour by loading or by losses, animated direction of the flows on the lines. Export the case (JSON), the results (CSV), the diagram (PNG) and a printable report (PDF through the print dialog). |
 
-| Step by step | N-1 |
+| Editor | Step by step |
 |---|---|
-| ![Step by step](docs/figures/studio_step.png) | ![N-1](docs/figures/studio_n1.png) |
+| ![Editor](docs/figures/studio_editor.png) | ![Step by step](docs/figures/studio_step.png) |
+
+| N-1 | Fast decoupled step by step |
+|---|---|
+| ![N-1](docs/figures/studio_n1.png) | ![XB](docs/figures/studio_xb_step.png) |
 
 | IEEE 30-bus | Methods |
 |---|---|

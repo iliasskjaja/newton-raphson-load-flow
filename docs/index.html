@@ -34,7 +34,7 @@
   <section class="stage">
     <div class="toolbar" id="toolbar">
       <div class="seg" id="tools">
-        <button data-tool="select" class="on"></button><button data-tool="bus"></button><button data-tool="line"></button><button data-tool="del"></button>
+        <button data-tool="select" class="on"></button><button data-tool="bus"></button><button data-tool="line"></button><button data-tool="trafo"></button><button data-tool="gen"></button><button data-tool="load"></button><button data-tool="shunt"></button><button data-tool="del"></button>
       </div>
       <div class="seg">
         <button id="btn-undo"></button><button id="btn-redo"></button><button id="btn-layout"></button>
@@ -51,6 +51,7 @@
     <div class="canvas-wrap">
       <svg id="diagram" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid meet" role="img" aria-label="One-line diagram"></svg>
       <div class="legend" id="legend"></div>
+      <div class="toast" id="toast" hidden></div>
     </div>
     <div class="loadbar">
       <label><span id="lb-title"></span> <b id="lam-val">1.00</b>×</label>

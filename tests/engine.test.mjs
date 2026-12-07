@@ -64,7 +64,7 @@ test('Newton trace records a Jacobian per iteration and the mismatch falls quadr
 test('invalid networks are rejected', () => {
   const m = load('ieee14'); m.branches[13].on = false;
   assert.throws(() => solve(m), /islands/);
-  const m2 = load('ieee14'); m2.buses[0].type = 'pq';
+  const m2 = load('ieee14'); m2.gens.find(g => g.mode === 'slack').mode = 'pv';
   assert.throws(() => solve(m2), /no_swing/);
 });
 
@@ -74,4 +74,78 @@ test('step traces: fast decoupled records both corrections, Gauss-Seidel ends on
   assert.ok(fd.extra.bp.length === 13 && fd.extra.bpp.length === 9);
   const gs = solve(load('three_bus'), { method: 'gauss_seidel', flat: true });
   assert.ok(gs.trace.at(-1).err < 1e-8 && gs.trace.at(-1).iter === gs.iterations);
+});
+
+import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems } from '../docs/js/edit.js';
+import { flatten, scaleModel } from '../docs/js/loadflow.js';
+
+test('editor: build a network from nothing, several generators and loads on one bus', () => {
+  const m = blankModel('x');
+  addBus(m, 500, 300); addBus(m, 700, 300);
+  addBranch(m, 0, 1); addBranch(m, 1, 2, 'trafo');
+  assert.equal(m.branches[1].kind, 'trafo');
+  addLoad(m, 2); addLoad(m, 2); addShunt(m, 2);
+  const g = addGen(m, 1); // second generator: PV because a slack already exists
+  assert.equal(m.gens[g.i].mode, 'pv');
+  addGen(m, 1);
+  const r0 = solve(m);
+  assert.ok(r0.vm.every(v => v > 0.9 && v < 1.1));
+  const f = flatten(m);
+  assert.equal(f.buses[2].pd, 20); assert.equal(f.buses[2].qd, 10); assert.equal(f.buses[2].bs, 10);
+  assert.equal(f.buses[1].pg, 20); assert.equal(f.buses[1].type, 'pv');
+  // power balance: slack covers load + losses - the 20 MW from the two PV generators
+  const slackP = r0.pGen[0];
+  assert.ok(Math.abs(slackP + 20 - 20 - r0.totalLoss) < 1e-5);
+});
+
+test('editor: every value changes the solution; out-of-service and delete remove the element', () => {
+  const m = load('three_bus');
+  const base = solve(m);
+  const l = m.loads[0]; l.p += 30;
+  const more = solve(m);
+  assert.ok(more.vm[2] < base.vm[2] && more.totalLoss > base.totalLoss);
+  l.on = false;
+  const none = solve(m);
+  assert.ok(none.vm[2] > base.vm[2]);
+  l.on = true; l.p -= 30;
+  m.gens.find(g => g.mode === 'pv').v = 1.03;
+  assert.ok(Math.abs(solve(m).vm[1] - 1.03) < 1e-9);
+  m.gens.find(g => g.mode === 'pv').v = 1.01;
+  m.shunts.push({ bus: 2, name: 'C', g: 0, b: 30, on: true });
+  assert.ok(solve(m).vm[2] > base.vm[2]);
+  deleteItems(m, [{ type: 'sh', i: 0 }]);
+  close(solve(m).vm, base.vm, 1e-12, 'back to base after delete');
+  // slack angle and base MVA
+  m.gens.find(g => g.mode === 'slack').angle = 10;
+  assert.ok(Math.abs(solve(m).va[0] - 10) < 1e-9);
+});
+
+test('editor: deleting a bus removes its elements and lines and renumbers; copy and paste work', () => {
+  const m = load('ieee14');
+  const n0 = m.buses.length, g0 = m.gens.length;
+  deleteItems(m, [{ type: 'bus', i: 13 }]); // bus 14 is a leaf load bus
+  assert.equal(m.buses.length, n0 - 1);
+  assert.ok(m.branches.every(b => b.from < m.buses.length && b.to < m.buses.length));
+  assert.ok(solve(m).vm.length === n0 - 1);
+  const m2 = load('ieee14');
+  const sel = duplicateItems(m2, [{ type: 'bus', i: 1 }]); // bus 2 has a generator and a load
+  assert.equal(sel.filter(s => s.type === 'gen').length, 1);
+  assert.equal(m2.gens.length, g0 + 1);
+  assert.equal(m2.gens[m2.gens.length - 1].mode, 'pv');
+  const ids = new Set(m2.buses.map(b => b.id)); assert.equal(ids.size, m2.buses.length);
+  const m3 = load('ieee14');
+  duplicateItems(m3, [{ type: 'load', i: 0 }]);
+  assert.equal(m3.loads.length, load('ieee14').loads.length + 1);
+});
+
+test('editor: N-1 lists each generator on its own, JSON export round-trips', () => {
+  const m = load('ieee14');
+  addGen(m, 2); addGen(m, 2);
+  const n1 = nMinus1(m).filter(c => c.kind === 'generator');
+  assert.equal(n1.length, 3); // the stored PV generator with output plus the two new ones
+  const back = modelFromCase(JSON.parse(JSON.stringify(modelToCase(m))));
+  close(solve(back).vm, solve(m).vm, 1e-9, 'roundtrip');
+  assert.equal(back.gens.length, m.gens.length);
+  const sc = scaleModel(cloneModel(m), 1.2, true);
+  assert.ok(Math.abs(sc.loads[0].p - m.loads[0].p * 1.2) < 1e-12);
 });
