@@ -149,3 +149,30 @@ test('editor: N-1 lists each generator on its own, JSON export round-trips', () 
   const sc = scaleModel(cloneModel(m), 1.2, true);
   assert.ok(Math.abs(sc.loads[0].p - m.loads[0].p * 1.2) < 1e-12);
 });
+
+test('load models: constant impedance and constant current follow V, power balance holds', () => {
+  for (const [name, sh] of [['P', { cp: 1, ci: 0, cz: 0 }], ['Z', { cp: 0, ci: 0, cz: 1 }], ['I', { cp: 0, ci: 1, cz: 0 }], ['ZIP', { cp: 0.5, ci: 0.3, cz: 0.2 }]]) {
+    const m = load('three_bus'); Object.assign(m.loads[0], sh);
+    const r = solve(m), v = r.vm[2], l = m.loads[0];
+    const expect = l.p * (sh.cp + sh.ci * v + sh.cz * v * v);
+    assert.ok(Math.abs(r.totalLoad - expect) < 1e-7, name + ' load power');
+    const gen = r.pGen.reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(gen - r.totalLoad - r.totalLoss) < 1e-6, name + ' balance');
+    if (name !== 'P') assert.ok(r.totalLoad < l.p, name + ' draws less than nominal when V < 1');
+  }
+  // Q of the constant-impedance load is q*V^2 as well
+  const m = load('three_bus'); Object.assign(m.loads[0], { cp: 0, ci: 0, cz: 1 });
+  const r = solve(m), v = r.vm[2];
+  const qIn = r.qGen.reduce((a, b) => a + b, 0), qLoad = m.loads[0].q * v * v;
+  assert.ok(qIn > qLoad - 1e-9);
+  const rr = solve(modelFromCase(JSON.parse(JSON.stringify(modelToCase(m)))));
+  assert.ok(Math.abs(rr.vm[2] - v) < 1e-9, 'roundtrip keeps the load model');
+});
+
+test('per-bus load output matches the load models', () => {
+  const m = load('three_bus'); Object.assign(m.loads[0], { cp: 0, ci: 0, cz: 1 });
+  const r = solve(m);
+  assert.ok(Math.abs(r.loadP[2] - 120 * r.vm[2] ** 2) < 1e-9 && Math.abs(r.loadQ[2] - 60 * r.vm[2] ** 2) < 1e-9);
+  const qGen = r.qGen.reduce((a, b) => a + b, 0), qLoad = r.loadQ.reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(qGen - qLoad - r.totalLossQ) < 1e-6, 'reactive balance');
+});

@@ -32,7 +32,7 @@ export function addGen(m, bus) {
   return { type: 'gen', i: m.gens.length - 1 };
 }
 export function addLoad(m, bus) {
-  m.loads.push({ bus, name: uniqueName('L', m.loads), p: 10, q: 5, on: true });
+  m.loads.push({ bus, name: uniqueName('L', m.loads), p: 10, q: 5, on: true, cp: 1, ci: 0, cz: 0 });
   return { type: 'load', i: m.loads.length - 1 };
 }
 export function addShunt(m, bus) {

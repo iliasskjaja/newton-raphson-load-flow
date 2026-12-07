@@ -2,6 +2,13 @@
 export const STR = {
   en: {
     title: 'Newton-Raphson Load Flow Studio',
+    at_1pu: '(at 1 pu V)', load_model: 'Load model', lm_p: 'Constant power (P)', lm_z: 'Constant impedance (Z)', lm_i: 'Constant current (I)', lm_zip: 'ZIP (mixed)',
+    share_p: 'Constant power share (%)', share_i: 'Constant current share (%)', share_z: 'Constant impedance share (%)', zip_note: 'The three shares always add to 100 %. P and Q are the values at 1 pu voltage.',
+    base_kv: 'Base voltage (kV)', units: 'Line data in', units_pu: 'per unit', units_ohm: 'ohm / microsiemens', r_ohm: 'R (ohm)', x_ohm: 'X (ohm)', b_us: 'B charging (µS)',
+    study_case: 'Study case', tol: 'Tolerance (pu)', max_iter: 'Max iterations (0 = automatic)', flat_start: 'Flat start',
+    alerts: 'Alerts', vm_lo: 'Marginal voltage, low (pu)', vm_hi: 'Marginal voltage, high (pu)', l_marg: 'Marginal loading (% of rating)',
+    al_critical: 'Critical', al_marginal: 'Marginal', al_under: 'under-voltage, V = {v} pu', al_over: 'over-voltage, V = {v} pu', al_load: 'loaded at {p} % of its rating', al_qlim: 'generator reached {l}',
+    al_summary: '{c} critical, {m} marginal', al_none: 'No alert: voltages and loadings are inside the limits.', al_level: 'Level', al_element: 'Element', al_what: 'Condition',
     pal_select: 'Select', pal_bus: 'Bus', pal_line: 'Line', pal_trafo: 'Transformer', pal_gen: 'Generator', pal_load: 'Load', pal_shunt: 'Shunt',
     tip_select: 'Select and move (Shift-click or drag a box to select several)', tip_bus: 'Bus: click the canvas, or drag this button onto it', tip_line: 'Line: click two buses', tip_trafo: 'Transformer: click two buses',
     tip_gen: 'Generator: click a bus, or drag this button onto a bus', tip_load: 'Load: click a bus, or drag this button onto a bus', tip_shunt: 'Shunt or capacitor: click a bus, or drag this button onto a bus', tip_del: 'Delete: click an element',
@@ -101,6 +108,13 @@ export const STR = {
   },
   fr: {
     title: 'Newton-Raphson Load Flow Studio',
+    at_1pu: '(à 1 pu de tension)', load_model: 'Modèle de charge', lm_p: 'Puissance constante (P)', lm_z: 'Impédance constante (Z)', lm_i: 'Courant constant (I)', lm_zip: 'ZIP (mixte)',
+    share_p: 'Part puissance constante (%)', share_i: 'Part courant constant (%)', share_z: 'Part impédance constante (%)', zip_note: 'Les trois parts totalisent toujours 100 %. P et Q sont les valeurs à 1 pu de tension.',
+    base_kv: 'Tension de base (kV)', units: 'Données de ligne en', units_pu: 'par unité', units_ohm: 'ohm / microsiemens', r_ohm: 'R (ohm)', x_ohm: 'X (ohm)', b_us: 'B de charge (µS)',
+    study_case: "Cas d'étude", tol: 'Tolérance (pu)', max_iter: 'Itérations max (0 = automatique)', flat_start: 'Départ à plat',
+    alerts: 'Alarmes', vm_lo: 'Tension marginale, basse (pu)', vm_hi: 'Tension marginale, haute (pu)', l_marg: 'Charge marginale (% de la valeur assignée)',
+    al_critical: 'Critique', al_marginal: 'Marginale', al_under: 'sous-tension, V = {v} pu', al_over: 'surtension, V = {v} pu', al_load: 'chargée à {p} % de sa valeur assignée', al_qlim: 'générateur à sa limite {l}',
+    al_summary: '{c} critique(s), {m} marginale(s)', al_none: 'Aucune alarme : tensions et charges dans les limites.', al_level: 'Niveau', al_element: 'Élément', al_what: 'Condition',
     pal_select: 'Sélection', pal_bus: 'Jeu de barres', pal_line: 'Ligne', pal_trafo: 'Transformateur', pal_gen: 'Générateur', pal_load: 'Charge', pal_shunt: 'Shunt',
     tip_select: 'Sélectionner et déplacer (Maj + clic ou glisser un cadre pour en choisir plusieurs)', tip_bus: 'Jeu de barres : cliquez sur le schéma, ou glissez ce bouton dessus', tip_line: 'Ligne : cliquez sur deux jeux de barres', tip_trafo: 'Transformateur : cliquez sur deux jeux de barres',
     tip_gen: 'Générateur : cliquez sur un jeu de barres, ou glissez ce bouton dessus', tip_load: 'Charge : cliquez sur un jeu de barres, ou glissez ce bouton dessus', tip_shunt: 'Shunt ou condensateur : cliquez sur un jeu de barres, ou glissez ce bouton dessus', tip_del: 'Supprimer : cliquez sur un élément',

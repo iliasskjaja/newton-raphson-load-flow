@@ -26,8 +26,8 @@ export function modelFromCase(d) {
   });
   const gens = [], loads = [], shunts = [];
   // loads and shunts: explicit element lists win, otherwise one element per bus from the bus columns
-  if (d.loads) d.loads.forEach(l => loads.push({ bus: idx[l.bus], name: l.name || ('L' + (loads.length + 1)), p: l.p || 0, q: l.q || 0, on: l.status === undefined ? true : !!l.status }));
-  else d.buses.forEach((bd, i) => { if (bd.pd || bd.qd) loads.push({ bus: i, name: 'L' + (loads.length + 1), p: bd.pd || 0, q: bd.qd || 0, on: true }); });
+  if (d.loads) d.loads.forEach(l => loads.push({ bus: idx[l.bus], name: l.name || ('L' + (loads.length + 1)), p: l.p || 0, q: l.q || 0, on: l.status === undefined ? true : !!l.status, cp: l.cp === undefined ? 1 : l.cp, ci: l.ci || 0, cz: l.cz || 0 }));
+  else d.buses.forEach((bd, i) => { if (bd.pd || bd.qd) loads.push({ bus: i, name: 'L' + (loads.length + 1), p: bd.pd || 0, q: bd.qd || 0, on: true, cp: 1, ci: 0, cz: 0 }); });
   if (d.shunts) d.shunts.forEach(h => shunts.push({ bus: idx[h.bus], name: h.name || ('Sh' + (shunts.length + 1)), g: h.g || 0, b: h.b || 0, on: h.status === undefined ? true : !!h.status }));
   else d.buses.forEach((bd, i) => { if (bd.gs || bd.bs) shunts.push({ bus: i, name: 'Sh' + (shunts.length + 1), g: bd.gs || 0, b: bd.bs || 0, on: true }); });
   const hasSlack = {};
@@ -50,15 +50,23 @@ export function modelFromCase(d) {
     if (br.kind) o.kind = br.kind;
     return o;
   });
-  const m = { name: d.name || '', source: d.source || '', baseMVA, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches, gens, loads, shunts };
+  const m = { name: d.name || '', source: d.source || '', baseMVA, baseKV: d.base_kv || 1, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches, gens, loads, shunts };
   return flatten(m);
 }
 
 // Sum the generator, load and shunt elements into the bus fields the solver reads. Pure: returns a new model.
-export function flatten(m) {
+// Load models: a load has p, q (MW, Mvar at 1 pu voltage) and fractions cp, ci, cz (constant power, current, impedance; default 1, 0, 0).
+// Constant power goes to the bus injection, constant impedance becomes a shunt, constant current is p*V, q*V (V = bus voltage in vm).
+export const loadShares = l => ({ cp: l.cp === undefined ? 1 : l.cp, ci: l.ci || 0, cz: l.cz || 0 });
+export function flatten(m, vm = null) {
   if (!m.gens) return m;
   const buses = m.buses.map(b => Object.assign({}, b, { pd: 0, qd: 0, gs: 0, bs: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true }));
-  (m.loads || []).forEach(l => { if (l.on && buses[l.bus]) { buses[l.bus].pd += l.p; buses[l.bus].qd += l.q; } });
+  (m.loads || []).forEach(l => {
+    if (!l.on || !buses[l.bus]) return;
+    const { cp, ci, cz } = loadShares(l), v = vm ? vm[l.bus] : 1, b = buses[l.bus];
+    b.pd += l.p * (cp + ci * v); b.qd += l.q * (cp + ci * v);
+    if (cz) { b.gs += l.p * cz; b.bs -= l.q * cz; }
+  });
   (m.shunts || []).forEach(h => { if (h.on && buses[h.bus]) { buses[h.bus].gs += h.g; buses[h.bus].bs += h.b; } });
   const per = buses.map(() => []);
   m.gens.forEach(g => { if (g.on && buses[g.bus]) per[g.bus].push(g); });
@@ -90,14 +98,14 @@ export function modelToCase(m0) {
     if (Number.isFinite(g.qmax)) { o.qmax = g.qmax; o.qmin = g.qmin; }
     return o;
   });
-  const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, p: l.p, q: l.q, status: l.on ? 1 : 0 }));
+  const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, p: l.p, q: l.q, status: l.on ? 1 : 0, cp: loadShares(l).cp, ci: loadShares(l).ci, cz: loadShares(l).cz }));
   const shunts = (m0.shunts || []).map(h => ({ bus: id(h.bus), name: h.name, g: h.g, b: h.b, status: h.on ? 1 : 0 }));
   const branches = m.branches.map(br => {
     const o = { from: id(br.from), to: id(br.to), r: br.r, x: br.x, b: br.b, tap: br.tap, shift: br.shift, rate: br.rate, status: br.on ? 1 : 0 };
     if (br.kind) o.kind = br.kind;
     return o;
   });
-  return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches, gens, loads, shunts };
+  return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: m.baseKV || 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches, gens, loads, shunts };
 }
 
 // Minimal MATPOWER .m reader (bus, gen, branch matrices, baseMVA)
@@ -376,8 +384,25 @@ export function branchFlows(m, vm, vaDeg) {
   });
 }
 
-export function solve(m, opts = {}) {
-  m = flatten(m);
+export function solve(m0, opts = {}) {
+  const hasI = (m0.loads || []).some(l => l.on && loadShares(l).ci > 0);
+  let m = flatten(m0), res = solveFlat(m, opts);
+  if (hasI) { // constant-current loads depend on the voltage: repeat with the new voltages until they stop moving
+    for (let k = 0; k < 50; k++) {
+      const m2 = flatten(m0, res.vm), r2 = solveFlat(m2, opts);
+      const d = r2.vm.reduce((a, v, i) => Math.max(a, Math.abs(v - res.vm[i])), 0);
+      m = m2; res = r2;
+      if (d < 1e-10) break;
+    }
+  }
+  res.model = m;
+  res.loadP = res.vm.map(() => 0); res.loadQ = res.vm.map(() => 0);
+  (m0.loads || []).forEach(l => { if (!l.on) return; const { cp, ci, cz } = loadShares(l), v = res.vm[l.bus], k = cp + ci * v + cz * v * v; res.loadP[l.bus] += l.p * k; res.loadQ[l.bus] += l.q * k; });
+  if (m0.loads) res.totalLoad = m0.loads.reduce((a, l) => { if (!l.on) return a; const { cp, ci, cz } = loadShares(l), v = res.vm[l.bus]; return a + l.p * (cp + ci * v + cz * v * v); }, 0);
+  return res;
+}
+
+function solveFlat(m, opts = {}) {
   const o = Object.assign({ method: 'newton', tol: 1e-8, flat: defaults.flat, qLimits: false, maxOuter: 20 }, opts);
   if (o.maxIter === undefined) o.maxIter = { newton: 30, fast_decoupled: 100, gauss_seidel: 20000 }[o.method];
   validate(m);

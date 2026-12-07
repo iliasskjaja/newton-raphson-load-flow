@@ -1,5 +1,5 @@
 import {
-  METHODS, cloneModel, modelFromCase, modelToCase, parseMatpower, buildYbus, solve, defaults, branchFlows, nMinus1, loadingMargin, islands, flatten, scaleModel,
+  METHODS, cloneModel, modelFromCase, modelToCase, parseMatpower, buildYbus, solve, defaults, branchFlows, nMinus1, loadingMargin, islands, flatten, scaleModel, loadShares,
 } from './loadflow.js';
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf } from './edit.js';
 import { STR } from './i18n.js';
@@ -17,6 +17,7 @@ const S = {
   flows: null, angles: false, names: true, heatBus: 'v', heatLine: 'load',
   tab: 'results', stepIter: 0, playing: null,
   n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
+  study: { tol: 1e-8, maxIter: 0, flat: true }, units: 'pu', alert: { vmlo: 0.98, vmhi: 1.02, lmarg: 95 },
   hist: [], histIdx: -1, cases: {},
 };
 const t = (k, a) => {
@@ -94,7 +95,10 @@ function recompute() {
   const m = scenarioModel();
   S.scn = m;
   try {
-    S.res = solve(m, { method: S.method, qLimits: S.qLimits });
+    const o = { method: S.method, qLimits: S.qLimits, tol: S.study.tol, flat: S.study.flat };
+    if (S.study.maxIter > 0) o.maxIter = S.study.maxIter;
+    S.res = solve(m, o);
+    S.scn = S.res.model;
     S.err = null;
   } catch (e) {
     S.res = null; S.err = String(e.message || e);
@@ -312,6 +316,10 @@ const selectFld = (label, key, opts, cur) => `<label class="fld"><span>${label}<
 const kv = rows => `<div class="kv">${rows.map(([a, b]) => `<span>${a}</span><span>${b}</span>`).join('')}</div>`;
 const actions = (extra = '') => `<p class="acts">${extra}<button data-act="copy">${t('copy')}</button><button data-act="del" class="danger">${t('delete')}</button></p>`;
 
+function loadModelOf(l) {
+  const { cp, ci, cz } = loadShares(l), e = 1e-9;
+  if (cp > 1 - e && !ci && !cz) return 'P'; if (cz > 1 - e && !cp && !ci) return 'Z'; if (ci > 1 - e && !cp && !cz) return 'I'; return 'ZIP';
+}
 function renderInspector() {
   const m = S.model, el = $('#inspector'), R = S.res;
   pruneSel();
@@ -349,7 +357,10 @@ function renderInspector() {
     h += actions();
   } else if (it && it.type === 'load') {
     const l = m.loads[it.i];
-    h += `<h2>${t('selected_load', { n: esc(l.name) })}</h2>` + fld(t('name'), 'name', l.name, 'text') + selectFld(t('attach'), 'bus', busOpts, l.bus) + chk(t('status'), 'on', l.on) + fld(t('p_mw'), 'p', l.p) + fld(t('q_mvar'), 'q', l.q);
+    h += `<h2>${t('selected_load', { n: esc(l.name) })}</h2>` + fld(t('name'), 'name', l.name, 'text') + selectFld(t('attach'), 'bus', busOpts, l.bus) + chk(t('status'), 'on', l.on) + fld(t('p_mw') + ' ' + t('at_1pu'), 'p', l.p) + fld(t('q_mvar') + ' ' + t('at_1pu'), 'q', l.q);
+    const lm = loadModelOf(l);
+    h += selectFld(t('load_model'), 'lmodel', [['P', t('lm_p')], ['Z', t('lm_z')], ['I', t('lm_i')], ['ZIP', t('lm_zip')]], lm);
+    if (lm === 'ZIP') h += fld(t('share_p'), 'cp', +(l.cp * 100).toFixed(2)) + fld(t('share_i'), 'ci', +(l.ci * 100).toFixed(2)) + fld(t('share_z'), 'cz', +(l.cz * 100).toFixed(2)) + `<p class="note">${t('zip_note')}</p>`;
     if (R) h += `<h3>${t('result_here')}</h3>` + kv([['V', f(R.vm[l.bus], 4) + ' pu'], ['S', f(Math.hypot(l.p * S.lam, l.q * S.lam), 2) + ' MVA']]);
     h += actions();
   } else if (it && it.type === 'sh') {
@@ -362,14 +373,18 @@ function renderInspector() {
     h += `<h2>${t(trafo ? 'selected_trafo' : 'selected_line', { n: esc(bname(m, br.from)) + ' – ' + esc(bname(m, br.to)) })}</h2>`;
     h += selectFld(t('kind'), 'kind', [['line', t('pal_line')], ['trafo', t('pal_trafo')]], trafo ? 'trafo' : 'line') + chk(t('status'), 'on', br.on);
     h += selectFld(t('from'), 'from', busOpts, br.from) + selectFld(t('to'), 'to', busOpts, br.to);
-    h += fld(t('r'), 'r', +br.r.toPrecision(6)) + fld(t('x'), 'x', +br.x.toPrecision(6)) + fld(t('b'), 'b', +br.b.toPrecision(6)) + fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
+    const zb = (m.baseKV || 1) ** 2 / m.baseMVA;
+    h += (S.units === 'ohm' ? fld(t('r_ohm'), 'r_ohm', +(br.r * zb).toPrecision(6)) + fld(t('x_ohm'), 'x_ohm', +(br.x * zb).toPrecision(6)) + fld(t('b_us'), 'b_us', +(br.b / zb * 1e6).toPrecision(6)) : fld(t('r'), 'r', +br.r.toPrecision(6)) + fld(t('x'), 'x', +br.x.toPrecision(6)) + fld(t('b'), 'b', +br.b.toPrecision(6))) + fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
     if (R && br.on) {
       const fl = R.flows[k];
       h += `<h3>${t('result_here')}</h3>` + kv([[t('col_pf'), f(fl.pf, 2)], [t('col_qf'), f(fl.qf, 2)], [t('col_pt'), f(fl.pt, 2)], [t('col_qt'), f(fl.qt, 2)], [t('col_loss'), f(fl.loss, 3)], [t('col_s'), f(fl.s, 1)]]);
     }
     h += actions();
   } else {
-    h += `<h2>${t('sys_title')}</h2>` + fld(t('name'), 'sys.name', m.name || '', 'text') + fld(t('base_mva'), 'sys.baseMVA', m.baseMVA) + fld(t('vmin_lim'), 'sys.vmin', S.n1.vmin) + fld(t('vmax_lim'), 'sys.vmax', S.n1.vmax);
+    h += `<h2>${t('sys_title')}</h2>` + fld(t('name'), 'sys.name', m.name || '', 'text') + fld(t('base_mva'), 'sys.baseMVA', m.baseMVA) + fld(t('base_kv'), 'sys.baseKV', m.baseKV || 1) +
+      selectFld(t('units'), 'sys.units', [['pu', t('units_pu')], ['ohm', t('units_ohm')]], S.units);
+    h += `<h3>${t('study_case')}</h3>` + fld(t('tol'), 'sys.tol', S.study.tol) + fld(t('max_iter'), 'sys.maxIter', S.study.maxIter) + chk(t('flat_start'), 'sys.flat', S.study.flat);
+    h += `<h3>${t('alerts')}</h3>` + fld(t('vmin_lim'), 'sys.vmin', S.n1.vmin) + fld(t('vmax_lim'), 'sys.vmax', S.n1.vmax) + fld(t('vm_lo'), 'sys.vmlo', S.alert.vmlo) + fld(t('vm_hi'), 'sys.vmhi', S.alert.vmhi) + fld(t('l_marg'), 'sys.lmarg', S.alert.lmarg);
     h += `<p class="note">${t('base_note')}</p>`;
     h += kv([[t('bus'), m.buses.length], [t('line'), m.branches.length], [t('pal_gen'), m.gens.length], [t('pal_load'), m.loads.length], [t('pal_shunt'), m.shunts.length]]);
     if (m.source) h += `<p class="note" style="color:var(--muted);font-size:12px">${esc(m.source)}</p>`;
@@ -397,7 +412,14 @@ function applyField(inp, doCommit) {
     const k = key.slice(4);
     if (k === 'name') m.name = val;
     else if (k === 'baseMVA') { if (val <= 0) return; m.baseMVA = val; }
+    else if (k === 'baseKV') { if (val <= 0) return; m.baseKV = val; }
+    else if (k === 'units') { S.units = val; doCommit = false; renderInspector(); return; }
+    else if (k === 'tol') { if (val <= 0 || val > 1) return; S.study.tol = val; }
+    else if (k === 'maxIter') { S.study.maxIter = Math.max(0, Math.round(val)); }
+    else if (k === 'flat') S.study.flat = val;
+    else if (k === 'vmlo' || k === 'vmhi' || k === 'lmarg') S.alert[k] = val;
     else { const nv = Object.assign({}, S.n1); nv[k] = val; if (nv.vmin > 0 && nv.vmax > nv.vmin) { S.n1[k] = val; m[k] = val; } else return; }
+    if (['tol', 'maxIter', 'flat', 'vmlo', 'vmhi', 'lmarg'].includes(k)) doCommit = false;
     if (doCommit) pushHistory();
     recompute(); return;
   }
@@ -408,13 +430,25 @@ function applyField(inp, doCommit) {
     val = +val;
     if (it.type === 'br') { const other = key === 'from' ? tgt.to : tgt.from; if (val === other) return; }
     tgt[key] = val; doCommit = true;
+  } else if (key === 'lmodel') {
+    const set = { P: [1, 0, 0], Z: [0, 0, 1], I: [0, 1, 0], ZIP: [0.5, 0.3, 0.2] }[val];
+    if (val !== loadModelOf(tgt)) { [tgt.cp, tgt.ci, tgt.cz] = set; doCommit = true; } else return;
+  } else if (['cp', 'ci', 'cz'].includes(key)) {
+    tgt[key] = Math.max(0, val) / 100;
+    const o = ['cp', 'ci', 'cz'].filter(k => k !== key), rest = 1 - tgt[key];
+    // keep the three shares summing to 100 %: the other two keep their ratio and fill the remainder
+    const tot = tgt[o[0]] + tgt[o[1]];
+    if (tot > 0) { tgt[o[0]] = tgt[o[0]] / tot * Math.max(0, rest); tgt[o[1]] = tgt[o[1]] / tot * Math.max(0, rest); } else { tgt[o[0]] = Math.max(0, rest); }
   } else if (key === 'kind') { if (val === 'trafo') tgt.kind = 'trafo'; else delete tgt.kind; doCommit = true; }
   else if (key === 'mode') {
     if (val === 'slack') m.gens.forEach(g => { if (g.mode === 'slack') g.mode = 'pv'; });
     tgt.mode = val; doCommit = true;
     if (val === 'pv' && (tgt.qmin === null || tgt.qmax === null)) { /* limits stay optional */ }
   } else if (key === 'qmin' || key === 'qmax') { tgt[key] = val; if (tgt.qmin === null && tgt.qmax !== null) tgt.qmin = -9999; if (tgt.qmax === null && tgt.qmin !== null) tgt.qmax = 9999; }
-  else if (key === 'tap' && val === 0) return;
+  else if (key === 'r_ohm' || key === 'x_ohm' || key === 'b_us') {
+    const zb = (m.baseKV || 1) ** 2 / m.baseMVA;
+    if (key === 'r_ohm') tgt.r = val / zb; else if (key === 'x_ohm') tgt.x = val / zb; else tgt.b = val * 1e-6 * zb;
+  } else if (key === 'tap' && val === 0) return;
   else tgt[key] = val;
   if (doCommit) pushHistory();
   recompute();
@@ -576,17 +610,41 @@ function mkTable(heads, rows, opts = {}) {
   const left = opts.left || [0];
   return `<table class="dt"><thead><tr>${heads.map((x, i) => `<th class="${left.includes(i) ? 'l' : ''}">${x}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
+function alertList(R, m) {
+  const [lo, hi] = VLIM(), A = S.alert, out = [];
+  m.buses.forEach((b, i) => {
+    const v = R.vm[i];
+    if (v < lo) out.push(['critical', t('bus') + ' ' + b.name, t('al_under', { v: f(v, 4) })]);
+    else if (v > hi) out.push(['critical', t('bus') + ' ' + b.name, t('al_over', { v: f(v, 4) })]);
+    else if (v < A.vmlo) out.push(['marginal', t('bus') + ' ' + b.name, t('al_under', { v: f(v, 4) })]);
+    else if (v > A.vmhi) out.push(['marginal', t('bus') + ' ' + b.name, t('al_over', { v: f(v, 4) })]);
+  });
+  m.branches.forEach((br, k) => {
+    if (!br.on || !(br.rate > 0)) return;
+    const pct = 100 * R.flows[k].s / br.rate, nm = bname(m, br.from) + ' → ' + bname(m, br.to);
+    if (pct >= 100) out.push(['critical', nm, t('al_load', { p: pct.toFixed(1) })]);
+    else if (pct >= A.lmarg) out.push(['marginal', nm, t('al_load', { p: pct.toFixed(1) })]);
+  });
+  Object.keys(R.qLimited).forEach(i => out.push(['marginal', t('bus') + ' ' + m.buses[i].name, t('al_qlim', { l: R.qLimited[i] })]));
+  return out;
+}
+function alertsHTML(R, m) {
+  const a = alertList(R, m), nc = a.filter(x => x[0] === 'critical').length, nm = a.length - nc;
+  const sum = `<p class="note"><b>${t('al_summary', { c: nc, m: nm })}</b> · ${t('generation')} ${f(R.pGen.reduce((x, y) => x + y, 0), 2)} MW / ${f(R.qGen.reduce((x, y) => x + y, 0), 2)} Mvar · ${t('load')} ${f(R.totalLoad, 2)} MW · ${t('losses')} ${f(R.totalLoss, 3)} MW / ${f(R.totalLossQ, 3)} Mvar</p>`;
+  if (!a.length) return sum + `<p class="note">${t('al_none')}</p>`;
+  return sum + mkTable([t('al_level'), t('al_element'), t('al_what')], a.map(x => `<tr><td class="l"><span class="chip ${x[0] === 'critical' ? 'islanded' : 'violations'}">${t('al_' + x[0])}</span></td><td class="l">${esc(x[1])}</td><td class="l">${x[2]}</td></tr>`), { left: [0, 1, 2] });
+}
 function resultsHTML(R, m, forReport) {
   if (!R) return `<p class="note">${t('fail', { why: esc(whyText(S.err || 'x')) })}</p>`;
-  const busRows = m.buses.map((b, i) => `<tr ${!forReport && isSel('bus', i) ? 'class="sel"' : ''}><td>${esc(b.name)}</td><td class="l">${t(b.type)}${i in R.qLimited ? ' (' + R.qLimited[i] + ')' : ''}</td><td>${f(R.vm[i], 4)}</td><td>${f(R.va[i], 3)}</td><td>${f(R.pGen[i], 2)}</td><td>${f(R.qGen[i], 2)}</td><td>${f(b.pd, 2)}</td><td>${f(b.qd, 2)}</td></tr>`);
-  const sum = k => m.buses.reduce((a, b, i) => a + (k === 'pg' ? R.pGen[i] : k === 'qg' ? R.qGen[i] : k === 'pd' ? b.pd : b.qd), 0);
+  const busRows = m.buses.map((b, i) => `<tr ${!forReport && isSel('bus', i) ? 'class="sel"' : ''}><td>${esc(b.name)}</td><td class="l">${t(b.type)}${i in R.qLimited ? ' (' + R.qLimited[i] + ')' : ''}</td><td>${f(R.vm[i], 4)}</td><td>${f(R.va[i], 3)}</td><td>${f(R.pGen[i], 2)}</td><td>${f(R.qGen[i], 2)}</td><td>${f(R.loadP ? R.loadP[i] : b.pd, 2)}</td><td>${f(R.loadQ ? R.loadQ[i] : b.qd, 2)}</td></tr>`);
+  const sum = k => m.buses.reduce((a, b, i) => a + (k === 'pg' ? R.pGen[i] : k === 'qg' ? R.qGen[i] : k === 'pd' ? (R.loadP ? R.loadP[i] : b.pd) : (R.loadQ ? R.loadQ[i] : b.qd)), 0);
   busRows.push(`<tr><td><b>${t('total')}</b></td><td></td><td></td><td></td><td><b>${f(sum('pg'), 2)}</b></td><td><b>${f(sum('qg'), 2)}</b></td><td><b>${f(sum('pd'), 2)}</b></td><td><b>${f(sum('qd'), 2)}</b></td></tr>`);
   const maxS = Math.max(0, ...R.flows.map(x => x.s));
   const brRows = m.branches.map((br, k) => { const fl = R.flows[k]; const load = br.rate > 0 ? (100 * fl.s / br.rate).toFixed(0) + '%' : (maxS > 0 ? (100 * fl.s / maxS).toFixed(0) + '%*' : '-');
     return `<tr><td>${esc(bname(m, br.from))} → ${esc(bname(m, br.to))}${br.on ? '' : ' (out)'}</td><td>${f(fl.pf, 2)}</td><td>${f(fl.qf, 2)}</td><td>${f(fl.pt, 2)}</td><td>${f(fl.qt, 2)}</td><td>${f(fl.loss, 3)}</td><td>${f(fl.s, 1)}</td><td>${load}</td></tr>`; });
   brRows.push(`<tr><td><b>${t('total')}</b></td><td></td><td></td><td></td><td></td><td><b>${f(R.totalLoss, 3)}</b></td><td></td><td></td></tr>`);
   const hasRate = m.branches.some(b => b.rate > 0);
-  return `<div class="grid2"><div>${mkTable([t('bus'), t('type'), t('col_v'), t('col_ang'), t('col_pg'), t('col_qg'), t('col_pd'), t('col_qd')], busRows)}</div>` +
+  return `<h3>${t('alerts')}</h3>${alertsHTML(R, m)}<div class="grid2"><div>${mkTable([t('bus'), t('type'), t('col_v'), t('col_ang'), t('col_pg'), t('col_qg'), t('col_pd'), t('col_qd')], busRows)}</div>` +
     `<div>${mkTable([t('line'), t('col_pf'), t('col_qf'), t('col_pt'), t('col_qt'), t('col_loss'), t('col_s'), t('col_load')], brRows)}${hasRate ? '' : `<p class="note">* ${t('legend_l_rel')}</p>`}</div></div>`;
 }
 
