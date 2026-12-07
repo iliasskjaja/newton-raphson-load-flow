@@ -10,6 +10,7 @@ dependencies = ["numpy"]
 
 [project.optional-dependencies]
 test = ["pytest", "pandapower"]
+figures = ["matplotlib", "pandapower"]
 
 [tool.setuptools]
 packages = ["newton_loadflow"]

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Newton-Raphson load flow, live demo</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px;color:#222}
+.row{display:flex;gap:24px;flex-wrap:wrap}.ctl{flex:1;min-width:260px}
+label{display:block;margin:10px 0 2px;font-size:14px}input[type=range]{width:100%}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #ccc;padding:4px 8px;text-align:right}th:first-child,td:first-child{text-align:left}
+svg{width:100%;background:#fafafa;border:1px solid #ddd}.bad{color:#c0392b;font-weight:600}.ok{color:#2e8b57}
+</style></head><body>
+<h1>Newton-Raphson load flow</h1>
+<p>The same 3-bus 20 kV case as the Python package, solved in your browser with the same method (polar coordinates, analytic Jacobian). Change the load or the generator set-points.</p>
+<div class="row"><div class="ctl">
+<label>Load P at JB3: <b id="vp"></b> MW</label><input id="p" type="range" min="20" max="220" step="1" value="120">
+<label>Load Q at JB3: <b id="vq"></b> Mvar</label><input id="q" type="range" min="0" max="120" step="1" value="60">
+<label>P generation at JB2: <b id="vg"></b> MW</label><input id="g" type="range" min="0" max="120" step="1" value="40">
+<label>V set-point JB2: <b id="vv"></b> pu</label><input id="v" type="range" min="0.98" max="1.05" step="0.005" value="1.01">
+<p id="st"></p></div>
+<div style="flex:2;min-width:300px"><svg id="sv" viewBox="0 0 500 320"></svg></div></div>
+<h3>Results</h3><table id="t"></table>
+<h3>Mismatch per iteration</h3><p id="h"></p>
+<script>
+const SB=100,ZB=400/SB,Z=[[0,1,0.08,0.32],[1,2,0.08,0.32],[0,2,0.12,0.48]];
+function solveLin(A,b){const n=b.length;A=A.map((r,i)=>[...r,b[i]]);for(let i=0;i<n;i++){let m=i;for(let k=i+1;k<n;k++)if(Math.abs(A[k][i])>Math.abs(A[m][i]))m=k;[A[i],A[m]]=[A[m],A[i]];for(let k=i+1;k<n;k++){const f=A[k][i]/A[i][i];for(let j=i;j<=n;j++)A[k][j]-=f*A[i][j]}}
+const x=Array(n).fill(0);for(let i=n-1;i>=0;i--){let s=A[i][n];for(let j=i+1;j<n;j++)s-=A[i][j]*x[j];x[i]=s/A[i][i]}return x}
+function run(pl,ql,pg,v2){
+ const G=[[0,0,0],[0,0,0],[0,0,0]],B=[[0,0,0],[0,0,0],[0,0,0]];
+ for(const[i,j,r,x]of Z){const zr=r/ZB,zx=x/ZB,m=zr*zr+zx*zx,gg=zr/m,bb=-zx/m;
+  G[i][i]+=gg;G[j][j]+=gg;B[i][i]+=bb;B[j][j]+=bb;G[i][j]-=gg;G[j][i]-=gg;B[i][j]-=bb;B[j][i]-=bb}
+ let V=[1.02,v2,1],T=[0,0,0];const Ps=[0,(pg)/SB,-pl/SB],Qs=[0,0,-ql/SB];
+ function inj(){const P=[0,0,0],Q=[0,0,0];for(let i=0;i<3;i++)for(let k=0;k<3;k++){const t=T[i]-T[k];P[i]+=V[i]*V[k]*(G[i][k]*Math.cos(t)+B[i][k]*Math.sin(t));Q[i]+=V[i]*V[k]*(G[i][k]*Math.sin(t)-B[i][k]*Math.cos(t))}return[P,Q]}
+ const hist=[];let ok=false;
+ for(let it=0;it<30;it++){const[P,Q]=inj();const f=[Ps[1]-P[1],Ps[2]-P[2],Qs[2]-Q[2]];const e=Math.max(...f.map(Math.abs));hist.push(e);if(e<1e-8){ok=true;break}
+  const J=[[0,0,0],[0,0,0],[0,0,0]],idx=[1,2];
+  idx.forEach((i,a)=>{idx.forEach((k,b)=>{const t=T[i]-T[k];
+   J[a][b]= i==k? -Q[i]-B[i][i]*V[i]*V[i] : V[i]*V[k]*(G[i][k]*Math.sin(t)-B[i][k]*Math.cos(t));});
+   J[a][2]= i==2? P[i]/V[i]+G[i][i]*V[i] : V[i]*(G[i][2]*Math.cos(T[i]-T[2])+B[i][2]*Math.sin(T[i]-T[2]));});
+  // Q row for bus 3
+  const i=2;[1,2].forEach((k,b)=>{const t=T[i]-T[k];J[2][b]= k==i? P[i]-G[i][i]*V[i]*V[i] : -V[i]*V[k]*(G[i][k]*Math.cos(t)+B[i][k]*Math.sin(t));});
+  J[2][2]=Q[i]/V[i]-B[i][i]*V[i];
+  const dx=solveLin(J,f);T[1]+=dx[0];T[2]+=dx[1];V[2]+=dx[2]}
+ const[P,Q]=inj();
+ const loss=Z.map(([i,j,r,x])=>{const zr=r/ZB,zx=x/ZB,m=zr*zr+zx*zx;const vi=[V[i]*Math.cos(T[i]),V[i]*Math.sin(T[i])],vj=[V[j]*Math.cos(T[j]),V[j]*Math.sin(T[j])];const dr=vi[0]-vj[0],di=vi[1]-vj[1];return (dr*dr+di*di)*zr/m*SB});
+ return{V,T,P,Q,ok,hist,loss,pl,ql}}
+function draw(){
+ const pl=+p.value,ql=+q.value,pg=+g.value,v2=+v.value;vp.textContent=pl;vq.textContent=ql;vg.textContent=pg;vv.textContent=v2.toFixed(3);
+ const r=run(pl,ql,pg,v2);
+ if(!r.ok){st.innerHTML='<span class="bad">No convergence for this operating point.</span>'}
+ else{const lo=r.V[2]<0.95;st.innerHTML=(lo?'<span class="bad">JB3 voltage below 0.95 pu</span>':'<span class="ok">All voltages within 0.95 to 1.05 pu</span>')+' &middot; '+(r.hist.length-1)+' iterations'}
+ const nm=['JB1','JB2','JB3'];let h='<tr><th>Bus</th><th>V [pu]</th><th>Angle [deg]</th><th>P inj [MW]</th><th>Q inj [Mvar]</th></tr>';
+ for(let i=0;i<3;i++)h+=`<tr><td>${nm[i]}</td><td>${r.V[i].toFixed(4)}</td><td>${(r.T[i]*180/Math.PI).toFixed(3)}</td><td>${(r.P[i]*SB).toFixed(2)}</td><td>${(r.Q[i]*SB).toFixed(2)}</td></tr>`;
+ h+=`<tr><td colspan=5>Total loss: <b>${r.loss.reduce((a,b)=>a+b,0).toFixed(3)} MW</b> (L12 ${r.loss[0].toFixed(3)}, L23 ${r.loss[1].toFixed(3)}, L13 ${r.loss[2].toFixed(3)})</td></tr>`;t.innerHTML=h;
+ document.getElementById('h').textContent=r.hist.map(e=>e.toExponential(1)).join('  \u2192  ');
+ const pos=[[110,70],[390,70],[250,250]];let s='';
+ Z.forEach(([i,j])=>s+=`<line x1="${pos[i][0]}" y1="${pos[i][1]}" x2="${pos[j][0]}" y2="${pos[j][1]}" stroke="#222" stroke-width="3"/>`);
+ pos.forEach(([x,y],i)=>{const bad=r.V[i]<0.95||r.V[i]>1.05;s+=`<rect x="${x-45}" y="${y-6}" width="90" height="12" fill="#000"/><text x="${i==2?x-70:x}" y="${i==2?y+5:y-14}" text-anchor="middle" font-size="14" font-weight="bold">${nm[i]}</text><text x="${x}" y="${y+26}" text-anchor="middle" font-size="12" fill="${bad?'#c0392b':'#1f5fa8'}">${r.V[i].toFixed(3)} pu, ${(r.T[i]*180/Math.PI).toFixed(2)}\u00b0</text>`});
+ s+=`<text x="250" y="305" text-anchor="middle" font-size="12" fill="#c0392b">Load ${pl} MW + j${ql} Mvar at JB3</text>`;
+ sv.innerHTML=s}
+['p','q','g','v'].forEach(id=>document.getElementById(id).addEventListener('input',draw));draw();
+</script></body></html>

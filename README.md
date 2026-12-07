@@ -5,6 +5,12 @@
 
 An AC power flow solver written from scratch in Python and NumPy. It builds the bus admittance matrix, forms the power mismatch, assembles the analytic Jacobian in polar coordinates and iterates Newton-Raphson until the mismatch is below tolerance. Results are cross-checked against [pandapower](https://www.pandapower.org/) in the test suite.
 
+![One-line diagram of the 3-bus network with voltages, angles, flows and losses](docs/figures/one_line_diagram.png)
+
+[![Live demo](docs/figures/demo_screenshot.png)](https://iliasskjaja.github.io/newton-raphson-load-flow/)
+
+**[Live demo in the browser](https://iliasskjaja.github.io/newton-raphson-load-flow/)**: move the load and generator sliders and watch the voltages, losses and iterations update.
+
 ## Features
 
 - Swing, PV and PQ buses, pi-model lines with charging susceptance
@@ -48,6 +54,28 @@ Result (3 Newton-Raphson iterations, final mismatch 1e-9 pu):
 | JB3 | 0.9680 | -3.534 | 0 | 0 |
 
 Total active loss: 2.473 MW (L12 0.120, L23 1.086, L13 1.267). pandapower gives the same voltages to 1e-6 pu.
+
+## Figures
+
+All figures are generated from the solver by `python scripts/make_figures.py` (needs `pip install -e ".[figures]"`) and written to `docs/figures/`.
+
+### Voltage profile, nominal load and +30 % load
+
+![Voltage profile](docs/figures/voltage_profile.png)
+
+With the load raised by 30 % (156 MW + j78 Mvar) JB3 drops from 0.968 to 0.953 pu, still inside the 0.95 to 1.05 pu band but close to the lower limit, and the losses go from 2.47 to 4.47 MW.
+
+### Convergence
+
+![Convergence](docs/figures/convergence.png)
+
+From a flat start the mismatch falls from about 1 pu to below 1e-8 pu in 3 iterations (4 at +30 % load), the quadratic behaviour expected from Newton-Raphson.
+
+### Comparison with pandapower
+
+![pandapower comparison](docs/figures/pandapower_comparison.png)
+
+Voltage magnitudes differ by less than 1e-10 pu and angles by less than 1e-8 degrees.
 
 ## Method
 
