@@ -76,6 +76,7 @@ table.dt tr.click{cursor:pointer}table.dt tr.click:hover td{background:#16213a}
 .chip{display:inline-block;padding:1px 9px;border-radius:99px;font-size:11.5px;font-family:system-ui}
 .chip.ok{background:#14351f;color:#86efac}.chip.violations{background:#3a2a0b;color:#fde68a}.chip.islanded,.chip.no_convergence{background:#3b1519;color:#fecaca}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:18px}
+.grid2>div{min-width:0;overflow-x:auto}
 .steps{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .steps input[type=range]{width:240px;accent-color:var(--accent)}
 .mat{border-collapse:collapse;font-family:var(--mono);font-size:10.5px}
