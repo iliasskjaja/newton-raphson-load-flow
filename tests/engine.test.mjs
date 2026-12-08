@@ -264,3 +264,18 @@ test('tap regulation picks the tap position that brings the bus closest to the t
   const m2 = load('ieee14'); const t0 = m2.branches[k].tap; regulateTap(m2, k, bus, target); assert.equal(m2.branches[k].tap, t0);
   assert.ok(Math.abs(((r.tap - 1) / 0.0125) - Math.round((r.tap - 1) / 0.0125)) < 1e-6);
 });
+
+// Parity check with the TP reference case (3-bus 20 kV). Reference values are the
+// ones obtained in ETAP 12.6 and in the provided MATLAB script, read at the precision
+// they were reported: V3 0.968 pu, losses 2.47 MW; with load +30 %: V3 0.946 pu.
+test('3-bus TP reference: matches the ETAP / MATLAB values', () => {
+  const r = solve(load('three_bus'), { qLimits: true });
+  assert.ok(Math.abs(r.vm[2] - 0.968) < 5e-4, 'V3 ' + r.vm[2]);
+  assert.ok(Math.abs(r.totalLoss - 2.47) < 5e-3, 'loss ' + r.totalLoss);
+  assert.equal(Object.keys(r.qLimited).length, 0);
+  const m = load('three_bus'); m.loads.forEach(l => { l.p *= 1.3; l.q *= 1.3; });
+  const h = solve(m, { qLimits: true });
+  assert.ok(Math.abs(h.vm[2] - 0.946) < 5e-4, 'V3 +30% ' + h.vm[2]);
+  assert.ok(h.vm[2] < 0.95, 'below the 0.95 pu limit');
+  assert.ok(h.vm[1] < 1.01 - 1e-3, 'G2 held at Qmax, so V2 falls below its 101 % setpoint');
+});
