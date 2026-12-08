@@ -279,3 +279,23 @@ test('3-bus TP reference: matches the ETAP / MATLAB values', () => {
   assert.ok(h.vm[2] < 0.95, 'below the 0.95 pu limit');
   assert.ok(h.vm[1] < 1.01 - 1e-3, 'G2 held at Qmax, so V2 falls below its 101 % setpoint');
 });
+
+import { genLimitChecks } from '../docs/js/compensation.js';
+test('generator Pmax / Pmin / rating checks', () => {
+  const m = load('three_bus');
+  m.gens[1].pmax = 50; m.gens[1].pmin = 10;
+  assert.equal(genLimitChecks(solve(m), m).length, 0);
+  m.gens[1].pmax = 30;
+  let c = genLimitChecks(solve(m), m); assert.deepEqual(c.map(x => [x.gen, x.kind]), [[1, 'pmax']]);
+  m.gens[1].pmax = 50; m.gens[1].pmin = 45;
+  c = genLimitChecks(solve(m), m); assert.deepEqual(c.map(x => x.kind), ['pmin']);
+  m.gens[1].pmin = 10; m.gens[1].mva = 40; // P = 40 MW plus reactive power: S above 40 MVA
+  const r = solve(m); c = genLimitChecks(r, m);
+  assert.deepEqual(c.map(x => x.kind), ['srate']);
+  assert.ok(Math.abs(c[0].value - Math.hypot(40, r.qGen[1])) < 1e-9);
+  // the swing machine: its P comes from the solved balance
+  m.gens[0].pmax = 80; c = genLimitChecks(solve(m), m);
+  assert.ok(c.some(x => x.gen === 0 && x.kind === 'pmax' && Math.abs(x.value - 82.47) < 0.01));
+  // limits survive a save and reload
+  const m2 = modelFromCase(modelToCase(m)); assert.equal(m2.gens[0].pmax, 80);
+});

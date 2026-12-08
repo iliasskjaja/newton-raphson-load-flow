@@ -5,7 +5,7 @@ import {
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf, setGenCategory, saveGenCategory, setLoadCategory, setLoadPct } from './edit.js';
 import { STR } from './i18n.js';
 import { shortCircuit } from './shortcircuit.js';
-import { busPF, sizeCapacitor, regulateTap } from './compensation.js';
+import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensation.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
@@ -373,6 +373,7 @@ function renderInspector() {
     if (g.mode === 'pv' && g.p) { const Qr = R ? R.qGen[g.bus] : null; if (Qr !== null) h += kv([['%PF', f(100 * Math.abs(g.p) / Math.hypot(g.p, Qr), 2)]]); }
     if (g.mode === 'slack') h += fld(t('angle_deg'), 'angle', g.angle);
     if (g.mode === 'pv') h += fld(t('qmin'), 'qmin', g.qmin) + fld(t('qmax'), 'qmax', g.qmax) + `<p class="note">${t('qlim_note')}</p>`;
+    h += `<h3>${t('gen_rating')}</h3>` + fld(t('pmax'), 'pmax', g.pmax) + fld(t('pmin'), 'pmin', g.pmin) + `<p class="note">${t('gen_rating_note')}</p>`;
     h += `<h3>${t('sc_data')}</h3>` + fld(t('sc_sk'), 'sk', g.sk) + fld(t('sc_mva'), 'mva', g.mva) + fld(t('sc_xdpp'), 'xdpp', g.xdpp) + fld(t('sc_rx'), 'rx', g.rx) + fld(t('sc_x0x'), 'x0x', g.x0x) +
       chk(t('sc_grounded'), 'grounded', g.grounded !== false) + `<p class="note">${t('sc_note')}</p>`;
     if (R && g.on) {
@@ -735,6 +736,9 @@ function mkTable(heads, rows, opts = {}) {
   const left = opts.left || [0];
   return `<table class="dt"><thead><tr>${heads.map((x, i) => `<th class="${left.includes(i) ? 'l' : ''}">${x}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
+function genChecks(R, m) {
+  return genLimitChecks(R, m).map(c => ['critical', t('pal_gen') + ' ' + m.gens[c.gen].name, t('al_' + c.kind, { p: f(c.value, 2), s: f(c.value, 2), l: f(c.limit, 2) })]);
+}
 function alertList(R, m) {
   const [lo, hi] = VLIM(), A = S.alert, out = [];
   m.buses.forEach((b, i) => {
@@ -750,6 +754,7 @@ function alertList(R, m) {
     if (pct >= 100) out.push(['critical', nm, t('al_load', { p: pct.toFixed(1) })]);
     else if (pct >= A.lmarg) out.push(['marginal', nm, t('al_load', { p: pct.toFixed(1) })]);
   });
+  genChecks(R, m).forEach(x => out.push(x));
   Object.keys(R.qLimited).forEach(i => out.push(['marginal', t('bus') + ' ' + m.buses[i].name, t('al_qlim', { l: R.qLimited[i] })]));
   return out;
 }

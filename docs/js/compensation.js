@@ -51,3 +51,18 @@ export function regulateTap(m0, branch, bus, targetV, { step = 0.0125, range = 0
   br.tap = cur; const now = solve(m, { qLimits }).vm[bus];
   return { tap: best.tap, v: best.v, before: { tap: cur, v: now }, positions: out };
 }
+
+// Generator capability checks: active power against Pmin/Pmax and apparent power against the machine
+// rating (only when the bus has a single generator, since Q is solved per bus).
+export function genLimitChecks(R, m) {
+  const out = [];
+  m.gens.forEach((g, k) => {
+    if (!g.on) return;
+    const sameBus = m.gens.filter(o => o.on && o.bus === g.bus), others = sameBus.filter(o => o !== g && o.mode !== 'slack').reduce((s, o) => s + o.p, 0);
+    const p = g.mode === 'slack' ? R.pGen[g.bus] - others : g.p;
+    if (Number.isFinite(g.pmax) && p > g.pmax + 1e-6) out.push({ gen: k, kind: 'pmax', value: p, limit: g.pmax });
+    if (Number.isFinite(g.pmin) && p < g.pmin - 1e-6) out.push({ gen: k, kind: 'pmin', value: p, limit: g.pmin });
+    if (g.mva > 0 && sameBus.length === 1) { const s = Math.hypot(p, R.qGen[g.bus]); if (s > g.mva + 1e-6) out.push({ gen: k, kind: 'srate', value: s, limit: g.mva }); }
+  });
+  return out;
+}
