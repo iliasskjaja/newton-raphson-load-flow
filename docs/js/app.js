@@ -5,12 +5,13 @@ import {
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf, setGenCategory, saveGenCategory, setLoadCategory, setLoadPct } from './edit.js';
 import { STR } from './i18n.js';
 import { shortCircuit } from './shortcircuit.js';
+import { economicDispatch } from './opf.js';
 import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensation.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['three_bus', '3-bus 20 kV (TP)'], ['ieee14', 'IEEE 14-bus'], ['ieee30', 'IEEE 30-bus']];
+const CASES = [['three_bus', '3-bus 20 kV (TP)'], ['ieee14', 'IEEE 14-bus'], ['ieee30', 'IEEE 30-bus'], ['opf5', '5-bus dispatch example']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -374,6 +375,7 @@ function renderInspector() {
     if (g.mode === 'slack') h += fld(t('angle_deg'), 'angle', g.angle);
     if (g.mode === 'pv') h += fld(t('qmin'), 'qmin', g.qmin) + fld(t('qmax'), 'qmax', g.qmax) + `<p class="note">${t('qlim_note')}</p>`;
     h += `<h3>${t('gen_rating')}</h3>` + fld(t('pmax'), 'pmax', g.pmax) + fld(t('pmin'), 'pmin', g.pmin) + `<p class="note">${t('gen_rating_note')}</p>`;
+    h += `<h3>${t('opf_cost')}</h3>` + fld('a ($/h)', 'cost_a', g.cost && g.cost.a) + fld('b ($/MWh)', 'cost_b', g.cost && g.cost.b) + fld('c ($/MW²h)', 'cost_c', g.cost && g.cost.c) + `<p class="note">${t('opf_cost_note')}</p>`;
     h += `<h3>${t('sc_data')}</h3>` + fld(t('sc_sk'), 'sk', g.sk) + fld(t('sc_mva'), 'mva', g.mva) + fld(t('sc_xdpp'), 'xdpp', g.xdpp) + fld(t('sc_rx'), 'rx', g.rx) + fld(t('sc_x0x'), 'x0x', g.x0x) +
       chk(t('sc_grounded'), 'grounded', g.grounded !== false) + `<p class="note">${t('sc_note')}</p>`;
     if (R && g.on) {
@@ -452,10 +454,10 @@ function applyField(inp, doCommit) {
   let val;
   if (inp.type === 'checkbox') val = inp.checked;
   else if (inp.type === 'text' || inp.tagName === 'SELECT') val = inp.value;
-  else if (inp.value.trim() === '') val = (key === 'qmin' || key === 'qmax') ? null : (['sk', 'mva', 'xdpp', 'rx', 'x0x', 'r0', 'x0'].includes(key) ? undefined : NaN);
+  else if (inp.value.trim() === '') val = (key === 'qmin' || key === 'qmax') ? null : (['sk', 'mva', 'xdpp', 'rx', 'x0x', 'r0', 'x0', 'pmax', 'pmin', 'cost_a', 'cost_b', 'cost_c'].includes(key) ? undefined : NaN);
   else val = parseFloat(inp.value);
   if (typeof val === 'number' && !Number.isFinite(val)) return;
-  if (val === undefined) { const it0 = one(); if (it0) { const tg = m[ITEM[it0.type]][it0.i]; if (key === 'r0' || key === 'x0') { delete tg.r0; delete tg.x0; } else delete tg[key]; pushHistory(); recompute(); } return; }
+  if (val === undefined) { const it0 = one(); if (it0) { const tg = m[ITEM[it0.type]][it0.i]; if (key === 'r0' || key === 'x0') { delete tg.r0; delete tg.x0; } else if (key.startsWith('cost_')) { if (tg.cost) { delete tg.cost[key.slice(5)]; if (!Object.keys(tg.cost).length) delete tg.cost; } } else delete tg[key]; pushHistory(); recompute(); } return; }
   if (key.startsWith('sys.')) {
     const k = key.slice(4);
     if (k === 'name') m.name = val;
@@ -478,6 +480,7 @@ function applyField(inp, doCommit) {
     val = +val;
     if (it.type === 'br') { const other = key === 'from' ? tgt.to : tgt.from; if (val === other) return; }
     tgt[key] = val; doCommit = true;
+  } else if (key.startsWith('cost_')) { tgt.cost = Object.assign({}, tgt.cost); tgt.cost[key.slice(5)] = val;
   } else if (key === 'v_pct') { if (val <= 0) return; tgt.v = val / 100;
   } else if (it.type === 'gen' && (key === 'g_s' || key === 'g_pf')) {
     let Sg = Math.hypot(tgt.p, tgt.q), pf = Sg > 0 ? tgt.p / Sg : 1; const neg = tgt.q < 0;
@@ -924,6 +927,30 @@ function scHTML() {
     mkTable([t('bus'), "Ik3'' (kA)", 'ip (kA)', "Sk'' (MVA)", "Ik2'' (kA)", "Ik1'' (kA)", "Ik2E'' (kA)", 'R/X'], body) + `<p class="note">${t('sc_note2')}</p>`;
 }
 
+function opfHTML() {
+  const m = S.model, dv = m.gens.map((g, k) => k).filter(k => m.gens[k].on && m.gens[k].cost);
+  let h = `<p class="note">${t('opf_intro')}</p>`;
+  if (!dv.length) return h + `<p class="note">${t('opf_none')}</p>`;
+  const r = S.opf;
+  h += `<p class="acts"><button id="opf-run">${t('opf_run')}</button> ${r && r.ok ? `<button id="opf-apply">${t('opf_apply')}</button>` : ''}</p>`;
+  if (r && !r.ok) h += `<p class="note">${t('opf_fail_' + r.why)}</p>`;
+  const rows = dv.map(k => {
+    const g = m.gens[k], c = g.cost, inc = r && r.ok ? (c.b || 0) + 2 * (c.c || 0) * r.p[k] : null;
+    return `<tr><td class="l">${esc(g.name)}</td><td class="l">${g.mode === 'slack' ? t('mode_slack') : g.mode}</td><td>${Number.isFinite(g.pmin) ? f(g.pmin, 1) : '-'}</td><td>${Number.isFinite(g.pmax) ? f(g.pmax, 1) : '-'}</td><td>${f(g.mode === 'slack' && S.res ? S.res.pGen[g.bus] - m.gens.filter((o, q) => q !== k && o.on && o.bus === g.bus && o.mode !== 'slack').reduce((s, o) => s + o.p, 0) : g.p, 2)}</td>` +
+      (r && r.ok ? `<td><b>${f(r.p[k], 2)}</b></td><td>${f(inc, 3)}</td><td class="l">${r.active[k] ? r.active[k] : (g.mode === 'slack' ? t('opf_balance') : '')}</td>` : '<td></td><td></td><td></td>') + '</tr>';
+  });
+  h += mkTable([t('pal_gen'), t('mode'), 'Pmin', 'Pmax', t('opf_now'), t('opf_opt'), t('opf_ic'), t('opf_status')], rows);
+  if (r && r.ok) {
+    h += `<p class="note"><b>${t('opf_cost_now')}: ${f(r.startCost, 2)} $/h · ${t('opf_cost_opt')}: ${f(r.cost, 2)} $/h · ${t('opf_saving')}: ${f(r.startCost - r.cost, 2)} $/h</b> · ${t('losses')} ${f(r.loss, 3)} MW · ${r.iterations} ${t('opf_iter')}</p>`;
+    if (r.slack.violated) h += `<p class="note">${t('opf_slack_viol', { p: f(r.slack.p, 2) })}</p>`;
+  }
+  return h + `<p class="note">${t('opf_note')}</p>`;
+}
+function bindOpf() {
+  const run = $('#opf-run'), ap = $('#opf-apply');
+  if (run) run.onclick = () => { S.opf = economicDispatch(scenarioBase(), { qLimits: S.qLimits }); renderTab(); };
+  if (ap) ap.onclick = () => { const r = S.opf; if (!r || !r.ok) return; r.dispatched.forEach(k => { S.model.gens[k].p = +r.p[k].toFixed(4); }); S.opf = null; commit(); renderTab(); };
+}
 function pvHTML() {
   const m0 = scenarioBase(), m = flatten(m0);
   withOutage(m0);
@@ -957,6 +984,7 @@ function renderTab() {
     else if (S.tab === 'methods') body.innerHTML = methodsHTML();
     else if (S.tab === 'n1') { body.innerHTML = n1HTML(); bindN1(); }
     else if (S.tab === 'sc') { body.innerHTML = scHTML(); const sel = $('#sc-c'); if (sel) sel.onchange = () => { S.sc.c = +sel.value; renderTab(); }; }
+    else if (S.tab === 'opf') { body.innerHTML = opfHTML(); bindOpf(); }
     else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
     body.scrollTop = sc;
   };
@@ -1065,7 +1093,7 @@ function renderChrome() {
   $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
   $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
   $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
-  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv' };
+  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', opf: 'tab_opf' };
   document.querySelectorAll('#tabs button').forEach(b => { b.textContent = t(tabs[b.dataset.tab]); });
   $('#f-1').textContent = t('footer'); $('#f-2').textContent = t('footer2'); $('#f-3').textContent = t('source_text');
   const mo = $('#sel-method'); mo.innerHTML = METHODS.map(me => `<option value="${me}" ${me === S.method ? 'selected' : ''}>${t(me)}</option>`).join('');

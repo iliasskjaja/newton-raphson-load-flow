@@ -299,3 +299,26 @@ test('generator Pmax / Pmin / rating checks', () => {
   // limits survive a save and reload
   const m2 = modelFromCase(modelToCase(m)); assert.equal(m2.gens[0].pmax, 80);
 });
+
+import { economicDispatch, genCost } from '../docs/js/opf.js';
+test('economic dispatch matches pandapower runopp (5 bus, costs, Pmin/Pmax)', () => {
+  const ref = JSON.parse(fs.readFileSync(new URL('./opf_reference.json', import.meta.url)));
+  const m = modelFromCase(JSON.parse(fs.readFileSync(new URL('./data/opf_case.json', import.meta.url))));
+  const r = economicDispatch(m);
+  assert.ok(r.ok && !r.slack.violated);
+  close(r.p, ref.p, 5e-3, 'P');
+  assert.ok(Math.abs(r.cost - ref.cost) < 0.05, `cost ${r.cost} vs ${ref.cost}`);
+  assert.ok(Math.abs(r.loss - ref.loss) < 5e-3);
+  assert.ok(r.cost < r.startCost, 'cheaper than the starting dispatch');
+  // the input model is untouched
+  assert.equal(m.gens[1].p, 60);
+});
+test('economic dispatch respects Pmax and the incremental cost rule', () => {
+  const m = modelFromCase(JSON.parse(fs.readFileSync(new URL('./data/opf_case.json', import.meta.url))));
+  m.gens[1].pmax = 50;
+  const r = economicDispatch(m);
+  assert.equal(r.active[1], 'Pmax'); assert.ok(Math.abs(r.p[1] - 50) < 1e-6);
+  // the machines not at a bound have the same incremental cost times penalty factor: check by finite differences on total cost
+  const tc = (p2) => { const mm = JSON.parse(JSON.stringify(r.model)); mm.gens[2].p = p2; const s = solve(mm, { flat: true }); const ps = s.pGen[0]; return genCost(mm.gens[0].cost, ps) + genCost(mm.gens[1].cost, mm.gens[1].p) + genCost(mm.gens[2].cost, p2); };
+  const p2 = r.p[2]; assert.ok(tc(p2) <= tc(p2 + 0.5) + 1e-9 && tc(p2) <= tc(p2 - 0.5) + 1e-9, 'local minimum in P3');
+});

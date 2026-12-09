@@ -39,7 +39,7 @@ export function modelFromCase(d) {
     gens.push({
       bus: i, name: g.name || ('G' + (gens.length + 1)), mode, p: g.pg || 0, q: g.qg || 0, v: g.vg !== undefined ? g.vg : buses[i].vm, angle: g.angle !== undefined ? g.angle : buses[i].va,
       qmin: g.qmin !== undefined ? g.qmin : null, qmax: g.qmax !== undefined ? g.qmax : null, on: g.status === undefined ? true : !!g.status,
-      off: g.off, cat: g.cat, cats: g.cats, sk: g.sk, mva: g.mva, pmax: g.pmax, pmin: g.pmin, xdpp: g.xdpp, rx: g.rx, x0x: g.x0x, grounded: g.grounded,
+      off: g.off, cat: g.cat, cats: g.cats, sk: g.sk, mva: g.mva, pmax: g.pmax, pmin: g.pmin, cost: g.cost, xdpp: g.xdpp, rx: g.rx, x0x: g.x0x, grounded: g.grounded,
     });
   });
   const branches = d.branches.map(br => {
@@ -108,7 +108,7 @@ export function modelToCase(m0) {
   const gens = (m0.gens || []).map(g => {
     const o = { bus: id(g.bus), name: g.name, mode: g.mode, pg: g.p, qg: g.q, vg: g.v, angle: g.angle, status: g.on ? 1 : 0 };
     if (Number.isFinite(g.qmax)) { o.qmax = g.qmax; o.qmin = g.qmin; }
-    ['sk', 'mva', 'pmax', 'pmin', 'xdpp', 'rx', 'x0x', 'grounded', 'off', 'cat', 'cats'].forEach(k => { if (g[k] !== undefined) o[k] = g[k]; });
+    ['sk', 'mva', 'pmax', 'pmin', 'cost', 'xdpp', 'rx', 'x0x', 'grounded', 'off', 'cat', 'cats'].forEach(k => { if (g[k] !== undefined) o[k] = g[k]; });
     return o;
   });
   const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, off: l.off, p: l.p, q: l.q, status: l.on ? 1 : 0, cp: loadShares(l).cp, ci: loadShares(l).ci, cz: loadShares(l).cz, pct: l.pct, cat: l.cat, cats: l.cats }));
