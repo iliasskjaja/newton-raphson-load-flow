@@ -38,13 +38,13 @@ export const kgFactor = g => CMAX / (1 + (g.xdpp || 0) * Math.sqrt(Math.max(0, 1
 export function ktFactor(br, baseMVA) { const xT = Math.abs(br.x) * (br.mva || 0) / baseMVA; return br.kind === 'trafo' && br.mva ? 0.95 * CMAX / (1 + 0.6 * xT) : 1; }
 
 // source impedance in pu of a generator / grid feeder; null when it has no short-circuit data
-export function sourceZ(g, baseMVA, c = 1) {
+export function sourceZ(g, baseMVA, c = 1, std = 'iec') {
   let z = null, rx = g.rx === undefined ? 0.1 : g.rx;
   if (g.sk > 0) z = c * baseMVA / g.sk; // feeder given by its short-circuit power: Z = c Un^2 / Sk''
   else if (g.mva > 0 && g.xdpp > 0) { z = g.xdpp * baseMVA / g.mva; rx = g.rx === undefined ? 0.05 : g.rx; }
   if (z === null) return null;
   if (g.sk > 0) { const x = z / Math.sqrt(1 + rx * rx); return [x * rx, x]; } // a feeder is already given at c
-  z *= kgFactor(g);
+  if (std !== 'ansi') z *= kgFactor(g);
   const x = z / Math.sqrt(1 + rx * rx);
   return [x * rx, x];
 }
@@ -56,13 +56,13 @@ function sourceZ0(g, z1, m) {
   return [z1[0] * k, z1[1] * k + xn];
 }
 
-function build(m, seq, c) {
+function build(m, seq, c, std = 'iec') {
   const n = m.buses.length, Y = Array.from({ length: n }, () => Array.from({ length: n }, () => [0, 0]));
   const sources = [];
   const add = (i, j, y) => { Y[i][i] = cadd(Y[i][i], y); if (j !== null) { Y[j][j] = cadd(Y[j][j], y); Y[i][j] = csub(Y[i][j], y); Y[j][i] = csub(Y[j][i], y); } };
   m.branches.forEach(br => {
     if (!br.on) return;
-    const trafo = br.kind === 'trafo', kt = ktFactor(br, m.baseMVA);
+    const trafo = br.kind === 'trafo', kt = std === 'ansi' ? 1 : ktFactor(br, m.baseMVA);
     if (seq !== 0) { add(br.from, br.to, cinv([br.r * kt, br.x * kt])); return; }
     if (!trafo) { const r0 = br.r0 !== undefined ? br.r0 : 3 * br.r, x0 = br.x0 !== undefined ? br.x0 : 3 * br.x; add(br.from, br.to, cinv([r0, x0])); return; }
     const z = [kt * (br.r0 !== undefined ? br.r0 : br.r), kt * (br.x0 !== undefined ? br.x0 : br.x)], grp = br.group || 'YNyn';
@@ -70,7 +70,7 @@ function build(m, seq, c) {
   });
   (m.gens || []).forEach((g, k) => {
     if (!g.on) return;
-    const z = sourceZ(g, m.baseMVA, c); if (!z) return;
+    const z = sourceZ(g, m.baseMVA, c, std); if (!z) return;
     if (seq === 0) {
       if (g.grounded === false) return;
       const z0 = sourceZ0(g, z, m);
@@ -81,21 +81,21 @@ function build(m, seq, c) {
   return { Y, sources };
 }
 
-const seq0 = (m, c) => {
-  const y0 = build(m, 0, c).Y;
+const seq0 = (m, c, std = 'iec') => {
+  const y0 = build(m, 0, c, std).Y;
   for (let i = 0; i < m.buses.length; i++) y0[i][i] = cadd(y0[i][i], [1e-9, 0]); // keeps an isolated zero-sequence network invertible
   return y0;
 };
 
 // Fault currents at every bus. cmax: voltage factor (1.1 maximum, 1.0 minimum).
-export function shortCircuit(m0, { c = 1.1 } = {}) {
-  const m = flatten(m0), n = m.buses.length;
-  const p = build(m, 1, c); if (!p.sources.length) throw new Error('no_sc_source');
+export function shortCircuit(m0, { c = 1.1, std = 'iec' } = {}) {
+  const m = flatten(m0), n = m.buses.length, cv = std === 'ansi' ? 1 : c;
+  const p = build(m, 1, cv, std); if (!p.sources.length) throw new Error('no_sc_source');
   const Z1 = cInverse(p.Y);
-  const Z0 = cInverse(seq0(m, c));
+  const Z0 = cInverse(seq0(m, cv, std));
   const a = [-0.5, Math.sqrt(3) / 2], a2 = [-0.5, -Math.sqrt(3) / 2];
   return m.buses.map((b, k) => {
-    const z1 = Z1[k][k], z0 = Z0[k][k], z2 = z1, V = [c, 0], ib = baseCurrent(m, k), kv = kvOf(m, k);
+    const z1 = Z1[k][k], z0 = Z0[k][k], z2 = z1, V = [cv, 0], ib = baseCurrent(m, k), kv = kvOf(m, k);
     const i3 = cdiv(V, z1);
     const i1a = cdiv(V, cadd(cadd(z1, z2), z0)); // sequence current, 1ph-ground: Ia = 3 I1
     // two-phase to ground: I1 = V/(Z1 + Z2||Z0), I2 = -I1 Z0/(Z2+Z0), I0 = -I1 Z2/(Z2+Z0)
@@ -105,8 +105,8 @@ export function shortCircuit(m0, { c = 1.1 } = {}) {
     const k3 = cabs(i3) * ib;
     return {
       bus: b.name, kv, z1: z1, z0: z0, rx, kappa,
-      ik3: k3, ip3: Math.SQRT2 * kappa * k3, sk3: Math.sqrt(3) * kv * k3,
-      ik1: 3 * cabs(i1a) * ib, ik2: cabs(cdiv([Math.sqrt(3) * c, 0], cadd(z1, z2))) * ib,
+      ik3: k3, ip3: std === 'ansi' ? 1.6 * k3 : Math.SQRT2 * kappa * k3, sk3: Math.sqrt(3) * kv * k3,
+      ik1: 3 * cabs(i1a) * ib, ik2: cabs(cdiv([Math.sqrt(3) * cv, 0], cadd(z1, z2))) * ib,
       ik2e: Math.max(...phase(j0, j1, j2).slice(1)) * ib, ik2eEarth: 3 * cabs(j0) * ib,
     };
   });
@@ -115,13 +115,14 @@ export function shortCircuit(m0, { c = 1.1 } = {}) {
 export const FAULT_TYPES = ['3ph', '2ph', '2phg', '1ph'];
 
 // One fault at one bus: sequence impedances seen from the bus, phase currents and the contribution of every source.
-export function faultAt(m0, { c = 1.1, bus = 0, type = '3ph' } = {}) {
+export function faultAt(m0, { c = 1.1, bus = 0, type = '3ph', std = 'iec' } = {}) {
   const m = flatten(m0), n = m.buses.length, k = Math.max(0, Math.min(n - 1, bus));
-  const p = build(m, 1, c); if (!p.sources.length) throw new Error('no_sc_source');
+  const cv = std === 'ansi' ? 1 : c;
+  const p = build(m, 1, cv, std); if (!p.sources.length) throw new Error('no_sc_source');
   const Z1 = cInverse(p.Y);
-  const p0 = build(m, 0, c);
-  const Z0 = cInverse(seq0(m, c));
-  const z1 = Z1[k][k], z2 = z1, z0 = Z0[k][k], V = [c, 0];
+  const p0 = build(m, 0, cv, std);
+  const Z0 = cInverse(seq0(m, cv, std));
+  const z1 = Z1[k][k], z2 = z1, z0 = Z0[k][k], V = [cv, 0];
   const a = [-0.5, Math.sqrt(3) / 2], a2 = [-0.5, -Math.sqrt(3) / 2];
   const par = cdiv(cmul(z2, z0), cadd(z2, z0));
   let I0 = [0, 0], I1 = [0, 0], I2 = [0, 0];
@@ -145,11 +146,11 @@ export function faultAt(m0, { c = 1.1, bus = 0, type = '3ph' } = {}) {
     return { name: s.name, bus: m.buses[j].name, kv: kvOf(m, j), motor: s.motor, phase: mag, max: Math.max(...mag), kac: cph.map(x => [x[0] * cib, x[1] * cib]), seq: [cabs(S0) * cib, cabs(S1) * cib, cabs(S2) * cib] };
   }).sort((x, y) => y.max - x.max);
   return {
-    bus: m.buses[k].name, busIndex: k, kv, type, c, ib,
+    bus: m.buses[k].name, busIndex: k, kv, type, c: cv, std, ib,
     z1, z2, z0, rx, kappa,
     seq: { i0: cabs(I0) * ib, i1: cabs(I1) * ib, i2: cabs(I2) * ib },
     phase: kA, pu,
-    ik, ip: Math.SQRT2 * kappa * ik, sk: Math.sqrt(3) * kv * ik,
+    ik, ip: std === 'ansi' ? 1.6 * ik : Math.SQRT2 * kappa * ik, sk: Math.sqrt(3) * kv * ik,
     contributions,
     total: contributions.reduce((a, c) => a.map((x, i) => cadd(x, c.kac[i])), [[0, 0], [0, 0], [0, 0]]).map(cabs),
   };

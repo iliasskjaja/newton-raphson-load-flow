@@ -245,6 +245,19 @@ test('TP2 case: the motor neutral decides the ground-fault current, as in the ET
   assert.ok(faultAt(m, { c: 1.1, bus: 1, type: '3ph' }).ik < 1.5);
 });
 
+test('ANSI first-cycle method: E = 1.0 pu, no IEC correction, close and latch at 1.6 Ik', () => {
+  const m = load('tp2_sc');
+  const a = faultAt(m, { bus: 3, type: '3ph', std: 'ansi' }), i = faultAt(m, { bus: 3, type: '3ph', std: 'iec' });
+  // hand calculation: motor 0.12 pu in parallel with the path 0.07 + 0.15 + 0.07 + 0.12, no K_G and no K_T
+  const z1 = 0.12 * 0.41 / (0.12 + 0.41), ib = 100 / (Math.sqrt(3) * 20);
+  assert.ok(Math.abs(a.ik - ib / z1) < 5e-3, 'ANSI three-phase: ' + a.ik);
+  assert.ok(Math.abs(a.ip - 1.6 * a.ik) < 1e-12, 'close and latch = 1.6 Ik');
+  assert.ok(a.ik < i.ik, 'ANSI is lower than IEC, which adds K_G');
+  assert.ok(Math.abs(a.z1[1] - z1) < 2e-4, 'reactance close to the hand value');
+  const b = faultAt(m, { bus: 3, type: '2ph', std: 'ansi' });
+  assert.ok(Math.abs(b.ik - Math.sqrt(3) * ib / (2 * z1)) < 1e-2);
+});
+
 test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {
   const m = modelFromCase({ name: 'built', base_mva: 100, base_kv: 20, unit: 'pu', vmin: 0.95, vmax: 1.05,
     buses: [{ id: 'A', name: 'A', type: 'swing', kv: 20, vm: 1 }, { id: 'B', name: 'B', type: 'pq', kv: 400, vm: 1 }],

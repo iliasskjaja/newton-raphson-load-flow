@@ -21,7 +21,7 @@ const S = {
   flows: null, angles: false, names: true, heatBus: 'v', heatLine: 'load',
   tab: 'results', stepIter: 0, playing: null,
   n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
-  sc: { c: 1.1, bus: null, type: '3ph' },
+  sc: { c: 1.1, bus: null, type: '3ph', std: 'iec' },
   study: { tol: 1e-8, maxIter: 0, flat: true }, units: 'pu', alert: { vmlo: 0.98, vmhi: 1.02, lmarg: 95 },
   hist: [], histIdx: -1, cases: {},
 };
@@ -938,15 +938,88 @@ function n1HTML() {
 function scResult() {
   const base = scenarioBase();
   let all;
-  try { all = shortCircuit(base, { c: S.sc.c }); } catch (e) { return { err: e.message }; }
+  try { all = shortCircuit(base, { c: S.sc.c, std: S.sc.std }); } catch (e) { return { err: e.message }; }
   if (!Number.isInteger(S.sc.bus) || !base.buses[S.sc.bus]) { let w = 0; all.forEach((r, i) => { if (r.ik3 > all[w].ik3) w = i; }); S.sc.bus = w; }
   const four = {};
-  try { FAULTS.forEach(tp => { four[tp] = faultAt(base, { c: S.sc.c, bus: S.sc.bus, type: tp }); }); } catch (e) { return { err: e.message }; }
+  try { FAULTS.forEach(tp => { four[tp] = faultAt(base, { c: S.sc.c, bus: S.sc.bus, type: tp, std: S.sc.std }); }); } catch (e) { return { err: e.message }; }
   return { all, four, F: four[S.sc.type] || four['3ph'] };
 }
 const FAULTS = ['3ph', '1ph', '2ph', '2phg'];
 const kpi = (label, value, unit, sub) => `<div class="kpi"><span>${label}</span><b>${value}<i>${unit}</i></b>${sub ? `<em>${sub}</em>` : ''}</div>`;
 const deg = c => (Math.atan2(c[1], c[0]) * 180 / Math.PI);
+
+// Sequence networks of the fault: Z1, Z2, Z0 seen from the bus and how the fault type connects them.
+function seqSVG(F) {
+  const zb = F.kv * F.kv / S.model.baseMVA;
+  const col = { 1: '#38bdf8', 2: '#a3e635', 0: '#fbbf24' };
+  const ohm = z => f(Math.hypot(...z) * zb, 3) + ' Ω';
+  const box = (x, y, m) => `<rect x="${x}" y="${y}" width="140" height="64" rx="9" fill="#0e1730" stroke="${col[m]}" stroke-width="2.2"/>` +
+    `<text x="${x + 70}" y="${y + 27}" text-anchor="middle" font-size="18" font-weight="700" fill="${col[m]}">Z${m}</text>` +
+    `<text x="${x + 70}" y="${y + 49}" text-anchor="middle" font-size="13.5" fill="#cbd5e1" font-family="ui-monospace,monospace">${ohm(F['z' + m])}</text>`;
+  const w = (x1, y1, x2, y2, c = '#94a3b8', wd = 2.2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="${wd}"/>`;
+  const src = (x, y) => `<circle cx="${x}" cy="${y}" r="18" fill="#0b1220" stroke="#e2e8f0" stroke-width="2.2"/><text x="${x}" y="${y + 6}" text-anchor="middle" font-size="14" fill="#e2e8f0">E</text>`;
+  const gnd = (x, y) => w(x, y, x, y + 22, '#f87171', 2.4) + `<path d="M${x - 13} ${y + 22} L${x + 13} ${y + 22} M${x - 8} ${y + 29} L${x + 8} ${y + 29} M${x - 3} ${y + 36} L${x + 3} ${y + 36}" stroke="#f87171" stroke-width="2.4" fill="none"/>`;
+  const lab = (x, y, txt, c = '#e2e8f0', size = 15) => `<text x="${x}" y="${y}" text-anchor="middle" font-size="${size}" fill="${c}" font-weight="600">${txt}</text>`;
+  const iLbl = (x, y, txt, c) => `<text x="${x}" y="${y}" text-anchor="middle" font-size="14" fill="${c}" font-family="ui-monospace,monospace">${txt}</text>`;
+  let g = '';
+  if (S.sc.type === '3ph') {
+    g += src(60, 120) + w(78, 120, 150, 120) + box(150, 88, 1) + w(290, 120, 700, 120) + gnd(700, 120);
+    g += iLbl(470, 108, 'I1 = ' + f(F.seq.i1, 2) + ' kA', col[1]) + lab(470, 200, 'I2 = I0 = 0', '#64748b');
+  } else if (S.sc.type === '1ph') {
+    g += src(50, 120) + w(68, 120, 110, 120) + box(110, 88, 1) + w(250, 120, 285, 120) + box(285, 88, 2) + w(425, 120, 460, 120) + box(460, 88, 0) + w(600, 120, 720, 120) + gnd(720, 120);
+    g += iLbl(210, 76, 'I1 = ' + f(F.seq.i1, 2), col[1]) + iLbl(385, 76, 'I2 = ' + f(F.seq.i2, 2), col[2]) + iLbl(560, 76, 'I0 = ' + f(F.seq.i0, 2), col[0]);
+    g += lab(400, 200, 'les trois réseaux en série', '#94a3b8', 14);
+  } else if (S.sc.type === '2ph') {
+    g += src(50, 120) + w(68, 120, 110, 120) + box(110, 88, 1) + w(250, 120, 400, 120) + gnd(400, 120) + w(400, 120, 520, 120) + box(520, 88, 2) + w(660, 120, 720, 120) + w(720, 120, 720, 240) + w(720, 240, 50, 240) + w(50, 240, 50, 138);
+    g += iLbl(325, 108, 'I1 = ' + f(F.seq.i1, 2), col[1]) + iLbl(590, 108, 'I2 = ' + f(F.seq.i2, 2), col[2]) + lab(400, 290, 'réseaux 1 et 2 en série, I0 = 0', '#94a3b8', 14);
+  } else {
+    g += src(60, 60) + w(78, 60, 150, 60) + w(150, 60, 150, 260) + w(150, 60, 300, 60) + box(300, 28, 1) + w(440, 60, 700, 60);
+    g += w(150, 160, 300, 160) + box(300, 128, 2) + w(440, 160, 700, 160);
+    g += w(150, 260, 300, 260) + box(300, 228, 0) + w(440, 260, 700, 260);
+    g += w(700, 60, 700, 260) + w(700, 160, 760, 160) + gnd(760, 160);
+    g += iLbl(470, 48, 'I1 = ' + f(F.seq.i1, 2), col[1]) + iLbl(470, 148, 'I2 = ' + f(F.seq.i2, 2), col[2]) + iLbl(470, 248, 'I0 = ' + f(F.seq.i0, 2), col[0]);
+  }
+  const hh = (S.sc.type === '2ph' || S.sc.type === '2phg') ? 310 : 235;
+  return `<svg viewBox="0 0 880 ${hh}" class="seq" role="img" aria-label="sequence networks">${g}</svg>`;
+}
+
+function seqEqs(F) {
+  const e = {
+    '3ph': ['I1 = c / Z1', 'I2 = I0 = 0'],
+    '2ph': ['I1 = −I2 = c / (Z1 + Z2)', 'I0 = 0'],
+    '1ph': ['I1 = I2 = I0 = c / (Z1 + Z2 + Z0)'],
+    '2phg': ['I1 = c / (Z1 + Z2·Z0 / (Z2 + Z0))', 'I2 = −I1 · Z0 / (Z2 + Z0)', 'I0 = −I1 · Z2 / (Z2 + Z0)'],
+  }[S.sc.type] || [];
+  return e.map(x => `<div class="formula">${x}</div>`).join('') +
+    `<div class="formula">I1 = ${f(F.seq.i1, 3)} kA · I2 = ${f(F.seq.i2, 3)} kA · I0 = ${f(F.seq.i0, 3)} kA</div>` +
+    `<div class="formula">Ia = I0 + I1 + I2 = ${f(F.phase[0], 3)} kA · Ib = ${f(F.phase[1], 3)} kA · Ic = ${f(F.phase[2], 3)} kA</div>`;
+}
+
+function scReport() {
+  const m = S.model, R = scResult();
+  if (R.err) return;
+  const { four, F } = R, std = S.sc.std === 'ansi' ? t('std_ansi') : t('std_iec');
+  const rep = $('#report'), holder = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  holder.setAttribute('viewBox', '0 0 1000 620'); renderDiagram(holder, 'light', false);
+  const rows = FAULTS.map(tp => { const f4 = four[tp]; return `<tr><td>${t('sc_' + tp)}</td><td>${f(f4.phase[0], 3)}</td><td>${f(f4.phase[1], 3)}</td><td>${f(f4.phase[2], 3)}</td><td>${f(f4.ik, 3)}</td><td>${f(f4.ip, 3)}</td></tr>`; }).join('');
+  let h = `<h1>${t('rep_title')}</h1><p>${t('rep_case')}: <b>${esc(m.name || S.caseName)}</b> · ${t('rep_date')}: ${new Date().toISOString().slice(0, 10)}</p>`;
+  h += `<table class="fill"><tr><td>${t('rep_name')}</td><td></td><td>${t('rep_group')}</td><td></td></tr></table>`;
+  h += `<h2>${t('rep_case_params')}</h2><table><tr><td>${t('rep_std')}</td><td>${std}</td><td>${t('sc_c')}</td><td>${S.sc.std === 'ansi' ? '1,00' : f(S.sc.c, 2)}</td></tr>` +
+    `<tr><td>${t('base_mva')}</td><td>${f(m.baseMVA, 0)}</td><td>${t('base_kv')}</td><td>${f(m.baseKV, 0)}</td></tr>` +
+    `<tr><td>${t('sc_pick')}</td><td>${esc(F.bus)}</td><td>${t('rep_method')}</td><td>${S.sc.std === 'ansi' ? t('rep_ansi_method') : t('rep_iec_method')}</td></tr></table>`;
+  h += `<h2>${t('rep_net')}</h2><div class="netmap"><svg viewBox="0 0 1000 620">${holder.innerHTML}</svg></div>`;
+  h += `<h2>${t('rep_faults')}</h2><table><tr><th>${t('sc_type')}</th><th>Ia (kA)</th><th>Ib (kA)</th><th>Ic (kA)</th><th>Ik'' (kA)</th><th>ip (kA)</th></tr>${rows}</table>`;
+  h += `<h2>${t('sc_ztitle')}</h2><table><tr><td>Z1</td><td>${f(F.z1[0], 4)} + j${f(F.z1[1], 4)} pu</td><td>${f(Math.hypot(...F.z1) * F.kv ** 2 / m.baseMVA, 3)} ohm</td></tr>` +
+    `<tr><td>Z2</td><td>${f(F.z2[0], 4)} + j${f(F.z2[1], 4)} pu</td><td>${f(Math.hypot(...F.z2) * F.kv ** 2 / m.baseMVA, 3)} ohm</td></tr>` +
+    `<tr><td>Z0</td><td>${f(F.z0[0], 4)} + j${f(F.z0[1], 4)} pu</td><td>${f(Math.hypot(...F.z0) * F.kv ** 2 / m.baseMVA, 3)} ohm</td></tr></table>`;
+  h += `<h2>${t('sc_contrib')} — ${t('sc_' + S.sc.type)}</h2><table><tr><th>${t('pal_gen')}</th><th>${t('bus')}</th><th>kA</th><th>%</th></tr>` +
+    F.contributions.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.bus)}</td><td>${f(c.max, 3)}</td><td>${f(100 * c.max / F.ik, 1)}</td></tr>`).join('') + `</table>`;
+  h += `<h2>${t('sc_all')}</h2><table><tr><th>${t('bus')}</th><th>kV</th><th>Ik3''</th><th>ip</th><th>Sk'' (MVA)</th><th>Ik2''</th><th>Ik1''</th><th>Ik2E''</th><th>R/X</th></tr>` +
+    R.all.map(r => `<tr><td>${esc(r.bus)}</td><td>${f(r.kv, 0)}</td><td>${f(r.ik3, 3)}</td><td>${f(r.ip3, 3)}</td><td>${f(r.sk3, 0)}</td><td>${f(r.ik2, 3)}</td><td>${f(r.ik1, 3)}</td><td>${f(r.ik2e, 3)}</td><td>${f(r.rx, 3)}</td></tr>`).join('') + `</table>`;
+  h += `<p>${t('rep_footer')} — github.com/iliasskjaja/newton-raphson-load-flow</p>`;
+  rep.innerHTML = h;
+  setTimeout(() => window.print(), 60);
+}
 
 function scHTML() {
   const m = S.model, R = scResult();
@@ -955,18 +1028,22 @@ function scHTML() {
   const busOpts = m.buses.map((b, i) => `<option value="${i}" ${i === S.sc.bus ? 'selected' : ''}>${esc(b.name)} - ${f(b.kv || m.baseKV, 0)} kV</option>`).join('');
   const typeBtn = FAULTS.map(tp => `<button data-type="${tp}" class="${S.sc.type === tp ? 'on' : ''}">${t('sc_' + tp)}</button>`).join('');
   const kA = x => f(x, 3);
-  let h = `<p class="note">${t('sc_intro')}</p>
+  let h = `<p class="note">${t('sc_intro')}${S.sc.std === 'ansi' ? ' ' + t('sc_ansi_note') : ''}</p>
     <div class="steps">
       <label>${t('sc_pick')} <select id="sc-bus">${busOpts}</select></label>
       <label>${t('sc_type')} <span class="seg" id="sc-type">${typeBtn}</span></label>
-      <label>${t('sc_c')} <select id="sc-c"><option value="1.1" ${S.sc.c === 1.1 ? 'selected' : ''}>1.10 (${t('sc_max')})</option><option value="1" ${S.sc.c === 1 ? 'selected' : ''}>1.00 (${t('sc_min')})</option></select></label>
+      <label>${t('sc_std')} <select id="sc-std"><option value="iec" ${S.sc.std !== 'ansi' ? 'selected' : ''}>${t('std_iec')}</option><option value="ansi" ${S.sc.std === 'ansi' ? 'selected' : ''}>${t('std_ansi')}</option></select></label>
+      ${S.sc.std === 'ansi' ? '' : `<label>${t('sc_c')} <select id="sc-c"><option value="1.1" ${S.sc.c === 1.1 ? 'selected' : ''}>1.10 (${t('sc_max')})</option><option value="1" ${S.sc.c === 1 ? 'selected' : ''}>1.00 (${t('sc_min')})</option></select></label>`}
+      <button id="sc-report" class="ghost">${t('sc_report')}</button>
     </div>
     <div class="kpis">
       ${kpi(t('sc_ik'), kA(F.ik), 'kA', `${t('sc_type')}: ${t('sc_' + S.sc.type)}`)}
-      ${kpi(t('sc_ip'), kA(F.ip), 'kA', `kappa = ${f(F.kappa, 3)}`)}
+      ${kpi(t('sc_ip'), kA(F.ip), 'kA', S.sc.std === 'ansi' ? '1,6 × Ik (ANSI)' : `kappa = ${f(F.kappa, 3)}`)}
       ${kpi(t('sc_skk'), f(F.sk, 0), 'MVA', `Un = ${f(F.kv, 0)} kV`)}
       ${kpi(t('sc_z1'), f(Math.hypot(...F.z1) * zb, 3), 'ohm', `R/X = ${f(F.rx, 3)}`)}
     </div>
+    <h3>${t('sc_seq_title')}</h3>
+    <div class="seqwrap">${seqSVG(F)}<div class="seqeq">${seqEqs(F)}</div></div>
     <div class="grid2">
       <div><h3>${t('sc_ztitle')}</h3>${mkTable([t('bus'), 'pu', 'ohm'], [
         `<tr><td class="l">${t('sc_z1')}</td><td>${f(F.z1[0], 4)} + j${f(F.z1[1], 4)}</td><td>${f(Math.hypot(...F.z1) * zb, 3)}</td></tr>`,
@@ -987,7 +1064,7 @@ function scHTML() {
 
 function scCompare(four) {
   const ref = (S.cases[S.caseName] || {}).etap_reference;
-  if (!ref) return '';
+  if (!ref || S.sc.std === 'ansi') return '';
   const rows = FAULTS.map(tp => {
     const r = ref[tp]; if (!r) return '';
     const d = 100 * (four[tp].ik - r) / r;
@@ -1001,6 +1078,8 @@ function scCompare(four) {
 function bindSc() {
   const sel = $('#sc-bus'); if (sel) sel.onchange = () => { S.sc.bus = +sel.value; renderTab(); renderDiagram($('#diagram')); };
   const c = $('#sc-c'); if (c) c.onchange = () => { S.sc.c = +c.value; renderTab(); };
+  const sd = $('#sc-std'); if (sd) sd.onchange = () => { S.sc.std = sd.value; renderTab(); };
+  const rp = $('#sc-report'); if (rp) rp.onclick = () => scReport();
   document.querySelectorAll('#sc-type button').forEach(b => { b.onclick = () => { S.sc.type = b.dataset.type; renderTab(); }; });
   document.querySelectorAll('[data-scbus]').forEach(r => { r.onclick = () => { S.sc.bus = +r.dataset.scbus; renderTab(); renderDiagram($('#diagram')); }; });
 }
@@ -1149,7 +1228,7 @@ function setModel(m, name) {
   S.n1.vmin = m.vmin || 0.95; S.n1.vmax = m.vmax || 1.05;
   S.hist = [snapshot()]; S.histIdx = 0; S.pvBus = null; S.stepIter = 0; stopPlay();
   const sc0 = (S.cases[name] || {}).sc;
-  S.sc = { c: sc0 && sc0.c ? sc0.c : 1.1, type: (sc0 && sc0.type) || '3ph', bus: null };
+  S.sc = { c: sc0 && sc0.c ? sc0.c : 1.1, type: (sc0 && sc0.type) || '3ph', bus: null, std: (sc0 && sc0.std) || 'iec' };
   if (sc0 && sc0.bus) { const bi = m.buses.findIndex(b => String(b.name) === String(sc0.bus) || String(b.id) === String(sc0.bus)); if (bi >= 0) S.sc.bus = bi; }
   S.flows = m.buses.length <= 14; S.clip = null; $('#o-flows').checked = S.flows;
   if (![...$('#sel-case').options].some(o => o.value === name)) { const o = document.createElement('option'); o.value = name; o.textContent = m.name || name; $('#sel-case').appendChild(o); }
