@@ -579,10 +579,31 @@ test('unbalanced: matches pandapower runpp_3ph on the reference feeder', () => {
   assert.ok(Math.abs(r.buses[1].vneg - 0.522) < 0.01, 'VUF ' + r.buses[1].vneg);
 });
 
-test('unbalanced: a delta winding is refused instead of approximated', () => {
-  const m = load('three_bus');
-  m.branches[0].kind = 'trafo'; m.branches[0].group = 'Dyn';
-  assert.throws(() => UNB.unbalanced(m), /delta_trafo/);
+test('unbalanced: a Dyn transformer matches pandapower runpp_3ph (zero-sequence path through the delta)', () => {
+  // pandapower 3.5.6: 20 kV / 0.4 kV, 400 kVA Dyn11 (vk 4 %, vkr 1.2 %), shift_degree 150, LV line 0.2 km,
+  // asymmetric load Pa 15 Pb 10 Pc 6 kW, Qa 5 Qb 3 Qc 2 kvar, ext_grid s_sc_max 500 MVA
+  const m = { name: 'dyn', baseMVA: 0.4, buses: [{ id: 0, name: 'HV', type: 'swing', vm: 1, va: 0 }, { id: 1, name: 'LV', type: 'pq' }, { id: 2, name: 'LV2', type: 'pq' }],
+    branches: [{ from: 0, to: 1, on: true, kind: 'trafo', r: 0.012, x: 0.03816, group: 'Dyn', shift: 150, tap: 1 },
+      { from: 1, to: 2, on: true, r: 0.16, x: 0.04, r0: 0.48, x0: 0.12 }],
+    gens: [{ bus: 0, mode: 'slack', p: 0, q: 0, v: 1, on: true }],
+    loads: [{ bus: 2, on: true, p: 0.031, q: 0.010, pa: 0.015, pb: 0.010, pc: 0.006, qa: 0.005, qb: 0.003, qc: 0.002 }], shunts: [] };
+  const r = UNB.unbalanced(m);
+  close(r.buses[1].phases.map(p => p.vm), [0.997450, 0.997828, 0.998778], 5e-4, 'LV bus voltage vs pandapower');
+  close(r.buses[2].phases.map(p => p.vm), [0.971026, 0.984807, 0.997256], 5e-4, 'LV2 bus voltage vs pandapower');
+  // Dyn11: the LV side leads the HV by 30 deg, i.e. sits at -150 deg on phase a
+  close(r.buses[1].phases.map(p => p.va), [-150.222, 89.864, -30.110], 0.05, 'LV phase angle vs pandapower (shift)');
+  close(r.buses[2].phases.map(p => p.va), [-149.925, 89.480, -29.866], 0.05, 'LV2 phase angle vs pandapower (shift)');
+});
+
+test('unbalanced: YNyn passes the zero sequence, a delta blocks it', () => {
+  const mk = group => ({ baseMVA: 1, buses: [{ id: 0, name: 'A', type: 'swing', vm: 1, va: 0 }, { id: 1, name: 'B', type: 'pq' }],
+    branches: [{ from: 0, to: 1, on: true, kind: 'trafo', r: 0.01, x: 0.05, r0: 0.01, x0: 0.05, group, tap: 1 }],
+    gens: [{ bus: 0, mode: 'slack', p: 0, q: 0, v: 1, on: true }],
+    loads: [{ bus: 1, on: true, p: 0.03, q: 0.01, pa: 0.03, pb: 0, pc: 0, qa: 0.01, qb: 0, qc: 0 }], shunts: [] });
+  const yn = UNB.unbalanced(mk('YNyn')), dyn = UNB.unbalanced(mk('Dyn'));
+  // with the zero sequence passing, the star side is held closer to the source than when it is blocked
+  assert.ok(yn.buses[1].vneg < dyn.buses[1].vneg, `YNyn ${yn.buses[1].vneg} vs Dyn ${dyn.buses[1].vneg}`);
+  assert.ok(dyn.buses[1].vneg > 0.05, 'a blocked zero sequence leaves a real unbalance: ' + dyn.buses[1].vneg);
 });
 
 test('unbalanced: the demo feeder converges with one single-phase load per phase', () => {
@@ -590,4 +611,7 @@ test('unbalanced: the demo feeder converges with one single-phase load per phase
   assert.ok(r.iterations <= 6);
   const last = r.buses[r.buses.length - 1];
   assert.ok(last.vneg > 0.02 && last.vneg < 3, 'VUF ' + last.vneg);
+  // the MV busbar stays balanced, the LV side is shifted by the Dyn11 group
+  assert.ok(r.buses[0].vneg < 1e-6);
+  assert.ok(Math.abs(r.buses[1].phases[0].va + 150) < 1, 'Dyn11 shift ' + r.buses[1].phases[0].va);
 });

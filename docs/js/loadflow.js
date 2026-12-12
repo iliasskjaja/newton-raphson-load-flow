@@ -296,6 +296,26 @@ function solveOnce(m, kinds, qFixed, o) {
   const pvpq = pv.concat(pq);
   const vm = Float64Array.from(m.buses.map(b => b.vm)), va = Float64Array.from(m.buses.map(b => b.va * Math.PI / 180));
   if (o.flat) { pq.forEach(i => { vm[i] = 1; }); pvpq.forEach(i => { va[i] = 0; }); }
+  {
+    // carry the phase shift of the branches from the swing bus, so a phase-shifting transformer
+    // (or a vector group such as Dyn11) does not start the Newton 150 deg away from its solution
+    const sw0 = kinds.indexOf('swing');
+    if (sw0 >= 0 && m.branches.some(b => b.on && b.shift)) {
+      const phi = new Array(n).fill(null); phi[sw0] = 0; const q = [sw0];
+      while (q.length) {
+        const i = q.shift();
+        m.branches.forEach(b => {
+          if (!b.on) return;
+          const j = b.from === i ? b.to : (b.to === i ? b.from : -1);
+          if (j < 0 || phi[j] !== null) return;
+          const d = b.shift || 0;
+          phi[j] = phi[i] + (b.from === i ? -d : d);
+          q.push(j);
+        });
+      }
+      phi.forEach((p, i) => { if (p) va[i] = va[sw0] + p * Math.PI / 180; });
+    }
+  }
   const base = m.baseMVA;
   const pSpec = m.buses.map(b => ((b.genOn ? b.pg : 0) - b.pd) / base);
   const qSpec = m.buses.map((b, i) => (((b.genOn ? b.qg : 0) - b.qd) / base));

@@ -17,7 +17,7 @@ import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensatio
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['reliability', 'Départ rural (fiabilité)'], ['unbalanced', 'Départ BT 400 V déséquilibré (monophasé)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['ieee57', 'IEEE 57 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
+const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['reliability', 'Départ rural (fiabilité)'], ['unbalanced', 'Poste MT/BT 20 kV/400 V déséquilibré (Dyn11)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['ieee57', 'IEEE 57 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -1286,7 +1286,7 @@ function unbHTML() {
   const m = S.model;
   let h = `<p class="note">${t('unb_intro')}</p>`;
   let R;
-  try { R = unbalanced(m); } catch (e) { return h + `<p class="note">${t('fail', { why: e.message === 'delta_trafo' ? t('unb_delta') : t('unb_noconv') })}</p>`; }
+  try { R = unbalanced(m); } catch (e) { return h + `<p class="note">${t('fail', { why: t('unb_noconv') })}</p>`; }
   if (!R.buses.length) return h + `<p class="note"><b>${t('unb_empty')}</b></p>`;
   const all = R.buses.flatMap(b => b.phases.map(p => p.vm));
   const worst = Math.max(...R.buses.map(b => b.vneg));
@@ -1297,7 +1297,7 @@ function unbHTML() {
     return `<tr><td class="l">${esc(b.bus)}</td><td>${v}</td><td>${a}</td><td${cls}><b>${f(b.vneg, 2)}</b></td></tr>`;
   });
   h += mkTable([t('unb_bus'), 'Va', 'Vb', 'Vc', '∠a (°)', '∠b (°)', '∠c (°)', t('unb_vuf')], rows);
-  return h + `<p class="note">${t('unb_note')}</p>`;
+  return h + `<p class="note">${t('unb_note')}</p><p class="note">${t('unb_trafo')}</p>`;
 }
 function bindRel() { document.querySelectorAll('#tabbody [data-rel]').forEach(el => { el.onchange = () => { const [kind, i, k] = el.dataset.rel.split(':'); const tgt = kind === 'bus' ? S.model.buses[+i] : S.model.branches[+i]; const v = parseFloat(el.value); if (Number.isNaN(v)) return; tgt[k] = v; pushHistory(); recompute(); }; }); }
 
