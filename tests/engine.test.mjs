@@ -180,6 +180,8 @@ test('per-bus load output matches the load models', () => {
 import { shortCircuit, faultAt, motorRating } from '../docs/js/shortcircuit.js';
 import { coordination, tripTime } from '../docs/js/protection.js';
 import { swing, criticalTime } from '../docs/js/stability.js';
+import { motorStart } from '../docs/js/starting.js';
+import { earthing, electrodeR } from '../docs/js/earthing.js';
 const scTp2 = JSON.parse(fs.readFileSync(new URL('./sc_tp2_reference.json', import.meta.url)));
 const scRef = JSON.parse(fs.readFileSync(new URL('./sc_reference.json', import.meta.url)));
 test('short circuit: 3-phase, 2-phase and 1-phase-to-ground at every bus match pandapower (IEC 60909, maximum case)', () => {
@@ -360,6 +362,37 @@ test('IEEE 57-bus case solves to the published operating point', () => {
   assert.ok(r.iterations <= 6, 'iterations ' + r.iterations);
   assert.ok(Math.abs(r.totalLoss - 27.86) < 0.05, 'total loss ' + r.totalLoss + ' MW'); // published figure
   assert.ok(Math.min(...r.vm) > 0.9 && Math.max(...r.vm) < 1.07);
+});
+
+test('motor starting: locked-rotor impedance, starting current and voltage dip', () => {
+  const m = load('motor_start'), r = motorStart(m, { gen: 1 });
+  const S = 5 / (0.95 * 0.9), zlr = (kv => kv * kv / S / 6)(20);
+  assert.ok(Math.abs(r.zlr - zlr) < 1e-9, 'Z_LR = Un^2 / (6 S_r): ' + r.zlr);
+  assert.ok(Math.abs(r.vBefore - 1) < 1e-9);
+  assert.ok(r.v < 1 && r.dip > 0.01 && r.dip < 0.2, 'dip ' + r.dip);
+  // the starting current is the locked-rotor current at the reduced terminal voltage
+  assert.ok(Math.abs(r.istart / 1000 - 6 * S / (Math.sqrt(3) * 20) * r.v) < 1e-6, 'I_start ' + r.istart);
+  // a weaker source gives a deeper dip
+  const weak = load('motor_start'); weak.branches[0].x = 1.2;
+  assert.ok(motorStart(weak, { gen: 1 }).dip > r.dip * 2, 'a weaker feeder dips more');
+  // torque only when the rated slip is known
+  assert.equal(r.torque, null);
+  const withSlip = load('motor_start'); withSlip.gens[1].slip = 2;
+  assert.ok(Math.abs(motorStart(withSlip, { gen: 1 }).torque - 36 * 0.02) < 1e-12, 'T/T_r = LRC^2 * s_r');
+});
+
+test('earthing: Dwight resistance, IEEE 80 permissible touch and step, and the verdict', () => {
+  const rod = electrodeR({ kind: 'rod', rho: 100, L: 3, d: 0.016 });
+  assert.ok(Math.abs(rod - 100 / (2 * Math.PI * 3) * (Math.log(4 * 3 / 0.016) - 1)) < 1e-12);
+  assert.ok(electrodeR({ kind: 'rod', rho: 100, L: 6, d: 0.016 }) < rod, 'a longer rod is better');
+  const r = earthing({ kind: 'rod', rho: 100, L: 3, d: 0.016, i: 1000, ts: 0.5, rhoS: 3000, cs: 0.7 });
+  assert.ok(Math.abs(r.gpr - 1000 * rod) < 1e-9);
+  assert.ok(Math.abs(r.limTouch - (1000 + 1.5 * 0.7 * 3000) * 0.116 / Math.sqrt(0.5)) < 1e-9, 'IEEE 80 touch limit');
+  assert.ok(Math.abs(r.limStep - (1000 + 6 * 0.7 * 3000) * 0.116 / Math.sqrt(0.5)) < 1e-9, 'IEEE 80 step limit');
+  assert.equal(r.okTouch, false); assert.equal(r.okStep, false);
+  // a low current with a big electrode passes
+  const ok = earthing({ kind: 'rod', rho: 100, L: 3, d: 0.016, i: 10, ts: 1, rhoS: 3000, cs: 0.7 });
+  assert.equal(ok.okTouch, true);
 });
 
 test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {

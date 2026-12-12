@@ -7,6 +7,8 @@ import { STR } from './i18n.js';
 import { shortCircuit, faultAt, motorRating } from './shortcircuit.js';
 import { coordination, tripTime, curvePoints, CURVES } from './protection.js';
 import { swing, criticalTime } from './stability.js';
+import { motorStart } from './starting.js';
+import { earthing } from './earthing.js';
 import { economicDispatch } from './opf.js';
 import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensation.js';
 
@@ -24,6 +26,7 @@ const S = {
   tab: 'results', stepIter: 0, playing: null,
   n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
   sc: { c: 1.1, bus: null, type: '3ph', std: 'iec', rf: 0, xf: 0 }, prot: null, stab: { bus: null, tclear: 0.15, res: null, cct: null, err: null },
+  start: { gen: null, vmin: 0.8 }, earth: { kind: 'rod', rho: 100, L: 3, d: 0.016, h: 0.7, i: 1000, ts: 0.5, rhoS: 3000, cs: 0.7 },
   study: { tol: 1e-8, maxIter: 0, flat: true }, units: 'pu', alert: { vmlo: 0.98, vmhi: 1.02, lmarg: 95 },
   hist: [], histIdx: -1, cases: {},
 };
@@ -388,7 +391,7 @@ function renderInspector() {
     h += `<h3>${t('opf_cost')}</h3>` + fld('a ($/h)', 'cost_a', g.cost && g.cost.a) + fld('b ($/MWh)', 'cost_b', g.cost && g.cost.b) + fld('c ($/MW²h)', 'cost_c', g.cost && g.cost.c) + `<p class="note">${t('opf_cost_note')}</p>`;
     h += `<h3>${t('sc_data')}</h3>` + fld(t('sc_sk'), 'sk', g.sk) + fld(t('sc_mva'), 'mva', g.mva) + fld(t('sc_xdpp'), 'xdpp', g.xdpp) + fld(t('sc_rx'), 'rx', g.rx) + fld(t('sc_x0x'), 'x0x', g.x0x) +
       chk(t('sc_grounded'), 'grounded', g.grounded !== false) + fld(t('sc_xn'), 'xn', g.xn) + fld(t('sc_cosphi'), 'cosphi', g.cosphi) + `<p class="note">${t('sc_note')}</p>`;
-    h += `<h3>${t('im_title')}</h3>` + chk(t('im_on'), 'im', g.im === true) + fld(t('im_kw'), 'kw', g.kw) + fld(t('im_eff'), 'eff', g.eff) + fld(t('im_lrc'), 'lrc', g.lrc) + fld(t('im_xr'), 'xr', g.xr);
+    h += `<h3>${t('im_title')}</h3>` + chk(t('im_on'), 'im', g.im === true) + fld(t('im_kw'), 'kw', g.kw) + fld(t('im_eff'), 'eff', g.eff) + fld(t('im_lrc'), 'lrc', g.lrc) + fld(t('im_xr'), 'xr', g.xr) + fld(t('im_slip'), 'slip', g.slip);
     if (g.im) {
       const mr = motorRating(g, m.buses[g.bus].kv || m.baseKV);
       h += kv([[t('im_s'), f(mr.S, 3) + ' MVA'], [t('im_irated'), f(mr.irated * 1000, 0) + ' A'], [t('im_istart'), g.lrc > 0 ? f(g.lrc * mr.irated * 1000, 0) + ' A' : '-']]);
@@ -1217,6 +1220,56 @@ function bindStab() {
   const cct = $('#stab-cct'); if (cct) cct.onclick = () => { S.stab.err = null; try { S.stab.cct = criticalTime(S.model, { bus: S.stab.bus, hi: 3 }); S.stab.res = swing(S.model, { bus: S.stab.bus, tclear: S.stab.tclear }); } catch (e) { S.stab.err = e.message; } renderTab(); };
 }
 
+function startHTML() {
+  const m = S.model, motors = m.gens.map((g, k) => [g, k]).filter(([g]) => g.on && g.im);
+  let h = `<p class="note">${t('start_intro')}</p>`;
+  if (!motors.length) return h + `<p class="note"><b>${t('start_none')}</b></p>`;
+  if (S.start.gen === null || !motors.some(([, k]) => k === S.start.gen)) S.start.gen = motors[0][1];
+  const opts = motors.map(([g, k]) => `<option value="${k}" ${k === S.start.gen ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
+  let r = null, err = null;
+  try { r = motorStart(m, { gen: S.start.gen }); } catch (e) { err = e.message; }
+  h += `<div class="steps"><label>${t('start_motor')} <select id="start-gen">${opts}</select></label><label>${t('start_vmin')} <input type="number" id="start-vmin" step="1" min="50" max="100" value="${f(S.start.vmin * 100, 0)}" style="width:80px"> %</label></div>`;
+  if (err) return h + `<p class="note">${t('fail', { why: esc(whyText(err)) })}</p>`;
+  const ok = r.v >= S.start.vmin;
+  h += `<div class="kpis">` +
+    `${kpi(t('start_istart'), f(r.istart, 0), 'A', t('start_ratio') + ' ' + f(r.ratio, 2) + ' ×')}` +
+    `${kpi(t('start_v'), f(r.v, 4), 'pu', t('start_dip') + ' ' + f(100 * r.dip, 1) + ' %')}` +
+    `${kpi(t('start_zlr'), f(r.zlr, 2), 'ohm', t('im_s') + ' ' + f(r.S, 2) + ' MVA')}` +
+    `${kpi(t('start_torque'), r.torque === null ? '-' : f(100 * r.torque, 0), '%', r.torque === null ? t('start_no_slip') : t('start_of_rated'))}</div>`;
+  h += `<p class="note"><b class="chip ${ok ? 'ok' : 'violations'}">${ok ? t('start_ok') : t('start_low')}</b> ${t('start_verdict', { v: f(r.v, 3), lim: f(S.start.vmin, 2) })}</p>`;
+  h += mkTable([t('bus'), 'kV', t('start_before'), t('start_during'), t('start_dip')], r.dips.map(d => `<tr><td class="l">${esc(d.bus)}</td><td>${f(d.kv, 0)}</td><td>${f(1, 4)}</td><td>${f(d.v, 4)}</td><td>${f(100 * d.dip, 1)} %</td></tr>`));
+  return h + `<p class="note">${t('start_note')}</p>`;
+}
+
+function earthHTML() {
+  const E = S.earth;
+  const r = earthing(E);
+  const fldE = (label, key, step) => `<label class="fld"><span>${label}</span><input data-e="${key}" type="number" step="${step || 'any'}" value="${E[key]}"></label>`;
+  let h = `<p class="note">${t('earth_intro')}</p><div class="grid2"><div>`;
+  h += `<h3>${t('earth_soil')}</h3>` + selectFldE(t('earth_kind'), 'kind', [['rod', t('earth_rod')], ['wire', t('earth_wire')]], E.kind);
+  h += fldE(t('earth_rho'), 'rho', 10) + fldE(t('earth_L'), 'L', 0.5) + fldE(t('earth_d'), 'd', 0.001) + fldE(t('earth_h'), 'h', 0.1);
+  h += `<h3>${t('earth_fault')}</h3>` + fldE(t('earth_i'), 'i', 100) + fldE(t('earth_ts'), 'ts', 0.05);
+  h += `<h3>${t('earth_surface')}</h3>` + fldE(t('earth_rhos'), 'rhoS', 100) + fldE(t('earth_cs'), 'cs', 0.05);
+  h += `</div><div>`;
+  if (r.err) h += `<p class="note">${t('earth_bad')}</p>`;
+  else {
+    h += `<h3>${t('earth_result')}</h3>` + kv([[t('earth_R'), f(r.R, 2) + ' ohm'], [t('earth_gpr'), f(r.gpr, 0) + ' V'],
+      [t('earth_touch'), f(r.touch, 0) + ' V'], [t('earth_lim_touch'), f(r.limTouch, 0) + ' V'],
+      [t('earth_step'), f(r.step, 0) + ' V'], [t('earth_lim_step'), f(r.limStep, 0) + ' V']]);
+    h += `<p class="note"><b class="chip ${r.okTouch ? 'ok' : 'violations'}">${r.okTouch ? t('earth_ok_t') : t('earth_bad_t')}</b> <b class="chip ${r.okStep ? 'ok' : 'violations'}">${r.okStep ? t('earth_ok_s') : t('earth_bad_s')}</b></p>`;
+    h += `<p class="note">${t('earth_note')}</p>`;
+  }
+  return h + `</div></div>`;
+}
+const selectFldE = (label, key, opts, cur) => `<label class="fld"><span>${label}</span><select data-e="${key}">${opts.map(([v, n]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
+function bindStart() {
+  const g = $('#start-gen'); if (g) g.onchange = () => { S.start.gen = +g.value; renderTab(); };
+  const v = $('#start-vmin'); if (v) v.onchange = () => { S.start.vmin = Math.max(0.5, Math.min(1, (+v.value || 80) / 100)); renderTab(); };
+}
+function bindEarth() {
+  document.querySelectorAll('#tabbody [data-e]').forEach(el => { el.onchange = () => { const k = el.dataset.e; const val = el.tagName === 'SELECT' ? el.value : parseFloat(el.value); if (val === '' || Number.isNaN(val)) return; S.earth[k] = val; renderTab(); }; });
+}
+
 function opfHTML() {
   const m = S.model, dv = m.gens.map((g, k) => k).filter(k => m.gens[k].on && m.gens[k].cost);
   let h = `<p class="note">${t('opf_intro')}</p>`;
@@ -1277,6 +1330,8 @@ function renderTab() {
     else if (S.tab === 'opf') { body.innerHTML = opfHTML(); bindOpf(); }
     else if (S.tab === 'prot') { body.innerHTML = protHTML(); }
     else if (S.tab === 'stab') { body.innerHTML = stabHTML(); bindStab(); }
+    else if (S.tab === 'start') { body.innerHTML = startHTML(); bindStart(); }
+    else if (S.tab === 'earth') { body.innerHTML = earthHTML(); bindEarth(); }
     else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
     body.scrollTop = sc;
   };
@@ -1388,7 +1443,7 @@ function renderChrome() {
   $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
   $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
   $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
-  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', prot: 'tab_prot', stab: 'tab_stab', opf: 'tab_opf' };
+  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', prot: 'tab_prot', stab: 'tab_stab', start: 'tab_start', earth: 'tab_earth', opf: 'tab_opf' };
   document.querySelectorAll('#tabs button').forEach(b => { b.textContent = t(tabs[b.dataset.tab]); });
   $('#f-1').textContent = t('footer'); $('#f-2').textContent = t('footer2'); $('#f-3').textContent = t('source_text');
   const mo = $('#sel-method'); mo.innerHTML = METHODS.map(me => `<option value="${me}" ${me === S.method ? 'selected' : ''}>${t(me)}</option>`).join('');
