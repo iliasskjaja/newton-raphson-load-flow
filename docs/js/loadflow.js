@@ -26,7 +26,7 @@ export function modelFromCase(d) {
   });
   const gens = [], loads = [], shunts = [];
   // loads and shunts: explicit element lists win, otherwise one element per bus from the bus columns
-  if (d.loads) d.loads.forEach(l => loads.push({ bus: idx[l.bus], name: l.name || ('L' + (loads.length + 1)), off: l.off, p: l.p || 0, q: l.q || 0, on: l.status === undefined ? true : !!l.status, cp: l.cp === undefined ? 1 : l.cp, ci: l.ci || 0, cz: l.cz || 0, pct: l.pct, cat: l.cat, cats: l.cats }));
+  if (d.loads) d.loads.forEach(l => loads.push({ bus: idx[l.bus], name: l.name || ('L' + (loads.length + 1)), off: l.off, p: l.p || 0, q: l.q || 0, on: l.status === undefined ? true : !!l.status, cp: l.cp === undefined ? 1 : l.cp, ci: l.ci || 0, cz: l.cz || 0, pct: l.pct, cat: l.cat, cats: l.cats, pa: l.pa, pb: l.pb, pc: l.pc, qa: l.qa, qb: l.qb, qc: l.qc }));
   else d.buses.forEach((bd, i) => { if (bd.pd || bd.qd) loads.push({ bus: i, name: 'L' + (loads.length + 1), p: bd.pd || 0, q: bd.qd || 0, on: true, cp: 1, ci: 0, cz: 0 }); });
   if (d.shunts) d.shunts.forEach(h => shunts.push({ bus: idx[h.bus], name: h.name || ('Sh' + (shunts.length + 1)), g: h.g || 0, b: h.b || 0, off: h.off, on: h.status === undefined ? true : !!h.status }));
   else d.buses.forEach((bd, i) => { if (bd.gs || bd.bs) shunts.push({ bus: i, name: 'Sh' + (shunts.length + 1), g: bd.gs || 0, b: bd.bs || 0, on: true }); });
@@ -116,7 +116,7 @@ export function modelToCase(m0) {
     ['sk', 'mva', 'pmax', 'pmin', 'cost', 'xdpp', 'h', 'xdp', 'damp', 'rx', 'x0x', 'grounded', 'xn', 'cosphi', 'motor', 'im', 'kw', 'eff', 'lrc', 'xr', 'slip', 'off', 'cat', 'cats'].forEach(k => { if (g[k] !== undefined) o[k] = g[k]; });
     return o;
   });
-  const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, off: l.off, p: l.p, q: l.q, status: l.on ? 1 : 0, cp: loadShares(l).cp, ci: loadShares(l).ci, cz: loadShares(l).cz, pct: l.pct, cat: l.cat, cats: l.cats }));
+  const loads = (m0.loads || []).map(l => ({ bus: id(l.bus), name: l.name, off: l.off, p: l.p, q: l.q, status: l.on ? 1 : 0, cp: loadShares(l).cp, ci: loadShares(l).ci, cz: loadShares(l).cz, pct: l.pct, cat: l.cat, cats: l.cats, pa: l.pa, pb: l.pb, pc: l.pc, qa: l.qa, qb: l.qb, qc: l.qc }));
   const shunts = (m0.shunts || []).map(h => ({ bus: id(h.bus), name: h.name, g: h.g, b: h.b, off: h.off, status: h.on ? 1 : 0 }));
   const branches = m.branches.map(br => {
     const o = { from: id(br.from), to: id(br.to), r: br.r, x: br.x, b: br.b, tap: br.tap, shift: br.shift, rate: br.rate, status: br.on ? 1 : 0 };

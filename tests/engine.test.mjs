@@ -545,3 +545,49 @@ test('economic dispatch respects Pmax and the incremental cost rule', () => {
   const tc = (p2) => { const mm = JSON.parse(JSON.stringify(r.model)); mm.gens[2].p = p2; const s = solve(mm, { flat: true }); const ps = s.pGen[0]; return genCost(mm.gens[0].cost, ps) + genCost(mm.gens[1].cost, mm.gens[1].p) + genCost(mm.gens[2].cost, p2); };
   const p2 = r.p[2]; assert.ok(tc(p2) <= tc(p2 + 0.5) + 1e-9 && tc(p2) <= tc(p2 - 0.5) + 1e-9, 'local minimum in P3');
 });
+
+// ---------- unbalanced (phase domain) ----------
+const UNB = await import('../docs/js/unbalanced.js');
+
+test('unbalanced: balanced load reproduces the balanced load flow on every phase', () => {
+  const m = load('three_bus');
+  m.loads.forEach(l => { delete l.pa; delete l.pb; delete l.pc; delete l.qa; delete l.qb; delete l.qc; });
+  // the phase-domain solver holds every generator except the slack as a balanced PQ injection
+  m.gens.forEach(g => { if (g.mode === 'pv') { g.mode = 'pq'; g.q = 10; } });
+  const bal = solve(m);
+  const r = UNB.unbalanced(m);
+  r.buses.forEach((b, i) => {
+    b.phases.forEach((p, k) => {
+      assert.ok(Math.abs(p.vm - bal.vm[i]) < 2e-6, `bus ${b.bus} phase ${k}: ${p.vm} vs ${bal.vm[i]}`);
+      assert.ok(Math.abs(p.va - (bal.va[i] + [0, -120, 120][k])) < 2e-3, `angle ${b.bus} ${k}`);
+    });
+    assert.ok(b.vneg < 1e-6, 'a balanced case has no negative sequence');
+  });
+});
+
+test('unbalanced: matches pandapower runpp_3ph on the reference feeder', () => {
+  // pandapower 3.5.6, 0.4 kV, sb 1 MVA, line 0.1 km r .5 x .1 r0 1.5 x0 .3 ohm/km,
+  // asymmetric load Pa 20 Pb 5 Pc 5 kW, Qa 5 Qb 1 Qc 1 kvar, ext_grid s_sc_max 1000 MVA
+  const m = { name: 'pp', baseMVA: 1, buses: [{ id: 0, name: 'B0', type: 'swing', vm: 1, va: 0 }, { id: 1, name: 'B1', type: 'pq' }],
+    branches: [{ from: 0, to: 1, on: true, r: 0.3125, x: 0.0625, r0: 0.9375, x0: 0.1875 }],
+    gens: [{ bus: 0, mode: 'slack', p: 0, q: 0, v: 1, on: true }],
+    loads: [{ bus: 1, on: true, p: 0.03, q: 0.007, pa: 0.02, pb: 0.005, pc: 0.005, qa: 0.005, qb: 0.001, qc: 0.001 }], shunts: [] };
+  const r = UNB.unbalanced(m);
+  const ref = [0.969438, 0.999751, 1.000834];
+  close(r.buses[1].phases.map(p => p.vm), ref, 1e-4, 'phase voltage vs pandapower');
+  close(r.buses[1].phases.map(p => p.va), [0.090, -120.523, 120.488], 0.02, 'phase angle vs pandapower');
+  assert.ok(Math.abs(r.buses[1].vneg - 0.522) < 0.01, 'VUF ' + r.buses[1].vneg);
+});
+
+test('unbalanced: a delta winding is refused instead of approximated', () => {
+  const m = load('three_bus');
+  m.branches[0].kind = 'trafo'; m.branches[0].group = 'Dyn';
+  assert.throws(() => UNB.unbalanced(m), /delta_trafo/);
+});
+
+test('unbalanced: the demo feeder converges with one single-phase load per phase', () => {
+  const r = UNB.unbalanced(load('unbalanced'));
+  assert.ok(r.iterations <= 6);
+  const last = r.buses[r.buses.length - 1];
+  assert.ok(last.vneg > 0.02 && last.vneg < 3, 'VUF ' + last.vneg);
+});

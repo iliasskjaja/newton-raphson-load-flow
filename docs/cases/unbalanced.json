@@ -1,0 +1,130 @@
+{
+ "name": "Départ BT 400 V déséquilibré (charges monophasées)",
+ "base_mva": 0.1,
+ "base_kv": 0.4,
+ "unit": "ohm",
+ "vmin": 0.9,
+ "vmax": 1.05,
+ "source": "Départ basse tension 400 V en aval d'un poste 100 kVA, trois tronçons de 200 m en 50 mm² Al, charges monophasées réparties A/B/C. Solution de référence : pandapower 3.5.6 (runpp_3ph) pour le tronçon de validation.",
+ "buses": [
+  {
+   "id": 1,
+   "name": "TGBT",
+   "type": "swing",
+   "vm": 1.0,
+   "x": 100,
+   "y": 110
+  },
+  {
+   "id": 2,
+   "name": "Coffret 1",
+   "type": "pq",
+   "x": 330,
+   "y": 110
+  },
+  {
+   "id": 3,
+   "name": "Coffret 2",
+   "type": "pq",
+   "x": 560,
+   "y": 110
+  },
+  {
+   "id": 4,
+   "name": "Coffret 3",
+   "type": "pq",
+   "x": 790,
+   "y": 110
+  }
+ ],
+ "gens": [
+  {
+   "bus": 1,
+   "pg": 0,
+   "vg": 1.0,
+   "sk": 5,
+   "rx": 0.1
+  }
+ ],
+ "branches": [
+  {
+   "from": 1,
+   "to": 2,
+   "r": 0.064,
+   "x": 0.016,
+   "r0": 0.192,
+   "x0": 0.048,
+   "rate": 0.2
+  },
+  {
+   "from": 2,
+   "to": 3,
+   "r": 0.064,
+   "x": 0.016,
+   "r0": 0.192,
+   "x0": 0.048,
+   "rate": 0.15
+  },
+  {
+   "from": 3,
+   "to": 4,
+   "r": 0.064,
+   "x": 0.016,
+   "r0": 0.192,
+   "x0": 0.048,
+   "rate": 0.1
+  }
+ ],
+ "loads": [
+  {
+   "bus": 2,
+   "name": "Maison A (ph A)",
+   "p": 0.015,
+   "q": 0.005,
+   "pa": 0.015,
+   "pb": 0,
+   "pc": 0,
+   "qa": 0.005,
+   "qb": 0,
+   "qc": 0
+  },
+  {
+   "bus": 3,
+   "name": "Maison B (ph B)",
+   "p": 0.012,
+   "q": 0.004,
+   "pa": 0,
+   "pb": 0.012,
+   "pc": 0,
+   "qa": 0,
+   "qb": 0.004,
+   "qc": 0
+  },
+  {
+   "bus": 4,
+   "name": "Maison C (ph C)",
+   "p": 0.01,
+   "q": 0.003,
+   "pa": 0,
+   "pb": 0,
+   "pc": 0.01,
+   "qa": 0,
+   "qb": 0,
+   "qc": 0.003
+  },
+  {
+   "bus": 4,
+   "name": "Pompe triphasée",
+   "p": 0.008,
+   "q": 0.003
+  }
+ ],
+ "sc": {
+  "c": 1.1,
+  "bus": null,
+  "type": "3ph",
+  "std": "iec",
+  "rf": 0,
+  "xf": 0
+ }
+}

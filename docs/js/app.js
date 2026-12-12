@@ -9,6 +9,7 @@ import { coordination, tripTime, curvePoints, CURVES } from './protection.js';
 import { swing, criticalTime } from './stability.js';
 import { motorStart } from './starting.js';
 import { earthing } from './earthing.js';
+import { unbalanced } from './unbalanced.js';
 import { reliability } from './reliability.js';
 import { economicDispatch } from './opf.js';
 import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensation.js';
@@ -16,7 +17,7 @@ import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensatio
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['reliability', 'Départ rural (fiabilité)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['ieee57', 'IEEE 57 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
+const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['reliability', 'Départ rural (fiabilité)'], ['unbalanced', 'Départ 20 kV déséquilibré (monophasé)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['ieee57', 'IEEE 57 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -1281,6 +1282,23 @@ function relHTML() {
   h += mkTable([t('bus'), t('rel_cust_n'), t('rel_lambda'), t('rel_u'), t('rel_asai')], R.rows.map(r => `<tr><td class="l">${esc(r.bus)}</td><td>${f(r.cust, 0)}</td><td>${f(r.lam, 3)}</td><td>${f(r.U, 2)}</td><td>${f(100 * r.asai, 3)} %</td></tr>`));
   return h + `<p class="note">${t('rel_note')}</p>`;
 }
+function unbHTML() {
+  const m = S.model;
+  let h = `<p class="note">${t('unb_intro')}</p>`;
+  let R;
+  try { R = unbalanced(m); } catch (e) { return h + `<p class="note">${t('fail', { why: e.message === 'delta_trafo' ? t('unb_delta') : t('unb_noconv') })}</p>`; }
+  if (!R.buses.length) return h + `<p class="note"><b>${t('unb_empty')}</b></p>`;
+  const all = R.buses.flatMap(b => b.phases.map(p => p.vm));
+  const worst = Math.max(...R.buses.map(b => b.vneg));
+  h += `<div class="kpis">${kpi(t('unb_maxvuf'), f(worst, 2), '%', t('unb_vuf_lim'))}${kpi(t('unb_vmin'), f(Math.min(...all), 4), 'pu', '')}${kpi(t('unb_iter'), String(R.iterations), '', '')}</div>`;
+  const rows = R.buses.map(b => {
+    const v = b.phases.map(p => f(p.vm, 4)).join('</td><td>'), a = b.phases.map(p => f(p.va, 2)).join('</td><td>');
+    const cls = b.vneg > 2 ? ' class="bad"' : (b.vneg > 1 ? ' class="warn"' : '');
+    return `<tr><td class="l">${esc(b.bus)}</td><td>${v}</td><td>${a}</td><td${cls}><b>${f(b.vneg, 2)}</b></td></tr>`;
+  });
+  h += mkTable([t('unb_bus'), 'Va', 'Vb', 'Vc', '∠a (°)', '∠b (°)', '∠c (°)', t('unb_vuf')], rows);
+  return h + `<p class="note">${t('unb_note')}</p>`;
+}
 function bindRel() { document.querySelectorAll('#tabbody [data-rel]').forEach(el => { el.onchange = () => { const [kind, i, k] = el.dataset.rel.split(':'); const tgt = kind === 'bus' ? S.model.buses[+i] : S.model.branches[+i]; const v = parseFloat(el.value); if (Number.isNaN(v)) return; tgt[k] = v; pushHistory(); recompute(); }; }); }
 
 function opfHTML() {
@@ -1346,6 +1364,7 @@ function renderTab() {
     else if (S.tab === 'start') { body.innerHTML = startHTML(); bindStart(); }
     else if (S.tab === 'earth') { body.innerHTML = earthHTML(); bindEarth(); }
     else if (S.tab === 'rel') { body.innerHTML = relHTML(); bindRel(); }
+    else if (S.tab === 'unb') { body.innerHTML = unbHTML(); }
     else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
     body.scrollTop = sc;
   };
@@ -1457,7 +1476,7 @@ function renderChrome() {
   $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
   $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
   $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
-  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', prot: 'tab_prot', stab: 'tab_stab', start: 'tab_start', earth: 'tab_earth', rel: 'tab_rel', opf: 'tab_opf' };
+  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', prot: 'tab_prot', stab: 'tab_stab', start: 'tab_start', earth: 'tab_earth', rel: 'tab_rel', unb: 'tab_unb', opf: 'tab_opf' };
   document.querySelectorAll('#tabs button').forEach(b => { b.textContent = t(tabs[b.dataset.tab]); });
   $('#f-1').textContent = t('footer'); $('#f-2').textContent = t('footer2'); $('#f-3').textContent = t('source_text');
   const mo = $('#sel-method'); mo.innerHTML = METHODS.map(me => `<option value="${me}" ${me === S.method ? 'selected' : ''}>${t(me)}</option>`).join('');
