@@ -55,6 +55,7 @@ export function modelFromCase(d) {
     if (br.mva) o.mva = br.mva;
     if (br.r0 !== undefined) { o.r0 = br.r0 * k; o.x0 = br.x0 * k; }
     if (br.group) o.group = br.group;
+    if (br.prot) o.prot = br.prot;
     return o;
   });
   const m = { name: d.name || '', source: d.source || '', baseMVA, baseKV: d.base_kv || 1, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches, gens, loads, shunts };
@@ -123,6 +124,7 @@ export function modelToCase(m0) {
     if (br.mva) o.mva = br.mva;
     if (br.r0 !== undefined) { o.r0 = br.r0; o.x0 = br.x0; }
     if (br.group) o.group = br.group;
+    if (br.prot) o.prot = br.prot;
     return o;
   });
   return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: m.baseKV || 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches, gens, loads, shunts };

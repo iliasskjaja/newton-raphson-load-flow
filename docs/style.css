@@ -175,3 +175,7 @@ body.dragging-comp{cursor:grabbing;user-select:none}
   .controls label{font-size:10.5px}
   .seg button{padding:6px 7px}
 }
+
+.tccwrap{max-width:780px;margin:4px 0 14px}
+.tcc{width:100%;height:auto;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:6px}
+@media (max-width:700px){.tccwrap{max-width:none}}

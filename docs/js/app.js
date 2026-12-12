@@ -5,13 +5,14 @@ import {
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf, setGenCategory, saveGenCategory, setLoadCategory, setLoadPct } from './edit.js';
 import { STR } from './i18n.js';
 import { shortCircuit, faultAt, motorRating } from './shortcircuit.js';
+import { coordination, tripTime, curvePoints, CURVES } from './protection.js';
 import { economicDispatch } from './opf.js';
 import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensation.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
+const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -21,7 +22,7 @@ const S = {
   flows: null, angles: false, names: true, heatBus: 'v', heatLine: 'load', view: null,
   tab: 'results', stepIter: 0, playing: null,
   n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
-  sc: { c: 1.1, bus: null, type: '3ph', std: 'iec', rf: 0, xf: 0 },
+  sc: { c: 1.1, bus: null, type: '3ph', std: 'iec', rf: 0, xf: 0 }, prot: null,
   study: { tol: 1e-8, maxIter: 0, flat: true }, units: 'pu', alert: { vmlo: 0.98, vmhi: 1.02, lmarg: 95 },
   hist: [], histIdx: -1, cases: {},
 };
@@ -431,6 +432,9 @@ function renderInspector() {
       h += `<h3>${t('trafo_name')}</h3>` + fld(t('trafo_mva'), 'mva', sn) + fld('%Z', 'zpct', +zp.toPrecision(5)) + fld('X/R', 'xr', +xr.toPrecision(5)) + fld('%R', 'rpct', +(br.r * sn / m.baseMVA * 100).toPrecision(5)) + fld('%X', 'xpct', +(br.x * sn / m.baseMVA * 100).toPrecision(5)) + `<p class="note">${t('trafo_note')}</p>`;
     }
     h += fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
+    const pr = br.prot || {};
+    h += `<h3>${t('prot_title')}</h3>` + selectFld(t('prot_type'), 'prot_type', [['', t('prot_none')], ['brk', t('prot_brk')]], br.prot ? 'brk' : '') +
+      (br.prot ? fld(t('prot_in'), 'prot_in', pr.in) + selectFld(t('prot_curve'), 'prot_curve', Object.keys(CURVES).map(c => [c, t('curve_' + c)]), pr.curve || 'SI') + fld(t('prot_tms'), 'prot_tms', pr.tms) + fld(t('prot_inst'), 'prot_inst', pr.inst) + `<p class="note">${t('prot_note')}</p>` : `<p class="note">${t('prot_none_note')}</p>`);
     if (br.on) {
       const cb = S.tapBus && S.tapBus.k === k ? S.tapBus.bus : br.to, tv = S.tapV && S.tapV.k === k ? S.tapV.v : 1;
       h += `<h3>${t('tapreg_title')}</h3>` + selectFld(t('tapreg_bus'), 'tap_bus', [[br.from, bname(m, br.from)], [br.to, bname(m, br.to)]], cb) + fld(t('tapreg_v'), 'tap_v', tv) + `<p class="acts"><button data-tapreg="1">${t('tapreg_apply')}</button></p><p class="note">${S.tapMsg && S.tapMsg.k === k ? S.tapMsg.text : t('tapreg_note')}</p>`;
@@ -527,6 +531,11 @@ function applyField(inp, doCommit) {
   else if (key === 'tap_v') { if (val <= 0) return; S.tapV = { k: S.sel[0].i, v: val }; return; }
   else if (key === 'pfc_target') { if (val <= 0 || val > 1) return; S.pfcTarget = val; return; }
   else if (key === 'gcat') { if (val) setGenCategory(tgt, val); else delete tgt.cat; doCommit = true; }
+  else if (key.startsWith('prot_')) {
+    if (key === 'prot_type') { if (!val) delete tgt.prot; else tgt.prot = Object.assign({ in: 200, curve: 'SI', tms: 0.1, inst: 0 }, tgt.prot || {}); }
+    else { tgt.prot = Object.assign({}, tgt.prot); tgt.prot[key.slice(5)] = val; }
+    doCommit = true;
+  }
   else if (key === 'lcat') { if (val) setLoadCategory(tgt, val); else delete tgt.cat; doCommit = true; }
   else if (key === 'pct') { if (val < 0) return; setLoadPct(tgt, val); }
   else if (key === 'mode') {
@@ -1112,6 +1121,47 @@ function bindSc() {
   document.querySelectorAll('#sc-type button').forEach(b => { b.onclick = () => { S.sc.type = b.dataset.type; renderTab(); }; });
   document.querySelectorAll('[data-scbus]').forEach(r => { r.onclick = () => { S.sc.bus = +r.dataset.scbus; renderTab(); renderDiagram($('#diagram')); }; });
 }
+function protResult() {
+  const m = S.model;
+  if (!m.branches.some(b => b.prot && b.prot.in > 0)) return { none: true };
+  try {
+    const flows = S.res ? S.res.flows.map(f2 => f2.s) : null;
+    return coordination(m, { c: S.sc.c, std: S.sc.std, flows });
+  } catch (e) { return { err: e.message }; }
+}
+
+function tcChart(rows, imax) {
+  const W = 720, H = 360, L = 62, R = 14, T = 14, B = 42;
+  const x0 = 10, x1 = Math.max(1e4, imax * 2), y0 = 0.01, y1 = 1e4;
+  const X = i => L + (Math.log10(i) - Math.log10(x0)) / (Math.log10(x1) - Math.log10(x0)) * (W - L - R);
+  const Y = t => H - B - (Math.log10(Math.max(t, y0)) - Math.log10(y0)) / (Math.log10(y1) - Math.log10(y0)) * (H - T - B);
+  const cols = ['#38bdf8', '#a3e635', '#fbbf24', '#f472b6', '#c084fc', '#22d3ee'];
+  let g = '';
+  for (let d = Math.log10(x0); d <= Math.log10(x1) + 1e-9; d++) { const x = X(Math.pow(10, d)); g += `<line x1="${x}" y1="${T}" x2="${x}" y2="${H - B}" stroke="#1e2a45"/><text x="${x}" y="${H - B + 14}" text-anchor="middle" font-size="10" fill="#93a1ba">${Math.pow(10, d) >= 1000 ? (Math.pow(10, d) / 1000) + 'k' : Math.pow(10, d)}</text>`; }
+  for (let d = Math.log10(y0); d <= Math.log10(y1) + 1e-9; d++) { const y = Y(Math.pow(10, d)); g += `<line x1="${L}" y1="${y}" x2="${W - R}" y2="${y}" stroke="#1e2a45"/><text x="${L - 6}" y="${y + 3}" text-anchor="end" font-size="10" fill="#93a1ba">${Math.pow(10, d)}</text>`; }
+  g += `<text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle" font-size="11" fill="#93a1ba">${t('prot_x')}</text><text x="14" y="${(T + H - B) / 2}" text-anchor="middle" font-size="11" fill="#93a1ba" transform="rotate(-90 14 ${(T + H - B) / 2})">${t('prot_y')}</text>`;
+  rows.forEach((d, n) => {
+    const col = cols[n % cols.length], pts = curvePoints(d.br.prot, x1).map(([i, tt]) => `${X(i).toFixed(1)},${Y(tt).toFixed(1)}`).join(' ');
+    g += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2.2"/>`;
+    const fx = X(d.ifault), ty = d.t === null ? null : Y(d.t);
+    g += `<line x1="${fx}" y1="${T}" x2="${fx}" y2="${H - B}" stroke="${col}" stroke-dasharray="4 4" stroke-opacity=".7"/>`;
+    if (ty !== null) g += `<circle cx="${fx}" cy="${ty}" r="4.5" fill="${col}"/>`;
+    g += `<text x="${Math.min(fx + 4, W - 150)}" y="${T + 12 + 13 * n}" font-size="10.5" fill="${col}" font-family="ui-monospace,monospace">${esc(d.name)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" class="tcc">${g}</svg>`;
+}
+
+function protHTML() {
+  const R = protResult();
+  if (R.none) return `<p class="note">${t('prot_intro')}</p><p class="note"><b>${t('prot_empty')}</b></p>`;
+  if (R.err) return `<p class="note">${t('fail', { why: esc(whyText(R.err)) })}</p>`;
+  const rows = R.rows, imax = Math.max(...rows.map(d => d.ifault), 1000);
+  const body = rows.map(d => `<tr><td class="l">${esc(d.name)}</td><td>${f(d.br.prot.in, 0)}</td><td class="l">${t('curve_' + (d.br.prot.curve || 'SI'))}</td><td>${d.iload === null ? '-' : f(d.iload, 0)}</td><td>${f(d.ifault / 1000, 3)}</td><td>${d.t === null ? '-' : (d.t < 0.1 ? f(d.t * 1000, 0) + ' ms' : f(d.t, 2) + ' s')}</td><td>${d.upDev ? esc(d.upDev.name) : '-'}</td><td>${d.upT === null ? '-' : f(d.upT, 2) + ' s'}</td><td class="l"><span class="chip ${d.status === 'ok' ? 'ok' : 'violations'}">${t('prot_' + d.status)}</span></td></tr>`);
+  return `<p class="note">${t('prot_intro')}</p>` +
+    `<div class="tccwrap">${tcChart(rows, imax)}</div>` + mkTable([t('prot_dev'), 'In (A)', t('prot_curve'), t('prot_iload'), "Ik3'' (kA)", t('prot_t'), t('prot_up'), t('prot_upt'), t('prot_state')], body, { left: [0, 2, 8] }) +
+    `<p class="note">${t('prot_note2')}</p>`;
+}
+
 function opfHTML() {
   const m = S.model, dv = m.gens.map((g, k) => k).filter(k => m.gens[k].on && m.gens[k].cost);
   let h = `<p class="note">${t('opf_intro')}</p>`;
@@ -1170,6 +1220,7 @@ function renderTab() {
     else if (S.tab === 'n1') { body.innerHTML = n1HTML(); bindN1(); }
     else if (S.tab === 'sc') { body.innerHTML = scHTML(); bindSc(); renderDiagram($('#diagram')); }
     else if (S.tab === 'opf') { body.innerHTML = opfHTML(); bindOpf(); }
+    else if (S.tab === 'prot') { body.innerHTML = protHTML(); }
     else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
     body.scrollTop = sc;
   };
@@ -1281,7 +1332,7 @@ function renderChrome() {
   $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
   $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
   $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
-  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', opf: 'tab_opf' };
+  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', prot: 'tab_prot', opf: 'tab_opf' };
   document.querySelectorAll('#tabs button').forEach(b => { b.textContent = t(tabs[b.dataset.tab]); });
   $('#f-1').textContent = t('footer'); $('#f-2').textContent = t('footer2'); $('#f-3').textContent = t('source_text');
   const mo = $('#sel-method'); mo.innerHTML = METHODS.map(me => `<option value="${me}" ${me === S.method ? 'selected' : ''}>${t(me)}</option>`).join('');

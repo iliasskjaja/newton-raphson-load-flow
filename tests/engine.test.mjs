@@ -178,6 +178,7 @@ test('per-bus load output matches the load models', () => {
 });
 
 import { shortCircuit, faultAt, motorRating } from '../docs/js/shortcircuit.js';
+import { coordination, tripTime } from '../docs/js/protection.js';
 const scTp2 = JSON.parse(fs.readFileSync(new URL('./sc_tp2_reference.json', import.meta.url)));
 const scRef = JSON.parse(fs.readFileSync(new URL('./sc_reference.json', import.meta.url)));
 test('short circuit: 3-phase, 2-phase and 1-phase-to-ground at every bus match pandapower (IEC 60909, maximum case)', () => {
@@ -308,6 +309,31 @@ test('induction motor: short-circuit contribution, rated current and starting cu
   assert.ok(c1.max > 0 && c1.max < 2 * iM);
   // and it does not change the fault current at another bus much
   assert.ok(faultAt(m, { bus: 0, type: '3ph' }).ik > 0);
+});
+
+test('protection: IEC 60255 curve, instantaneous element and coordination between two devices', () => {
+  // SI curve: t = TMS * 0.14 / ((I/In)^0.02 - 1)
+  const t = tripTime({ in: 200, curve: 'SI', tms: 0.1 }, 5000);
+  assert.ok(Math.abs(t - 0.1 * 0.14 / (Math.pow(25, 0.02) - 1)) < 1e-12);
+  assert.ok(tripTime({ in: 200, curve: 'SI', tms: 0.1 }, 1000) > t, 'a lower current trips later');
+  assert.equal(tripTime({ in: 200, curve: 'SI', tms: 0.1 }, 150), null, 'below the pick-up');
+  assert.ok(Math.abs(tripTime({ in: 200, curve: 'SI', tms: 0.1, inst: 10 }, 2500) - 0.02) < 1e-12, 'instantaneous');
+  // the demo case: the downstream device is faster than the upstream one
+  const m = load('protection'), r = solve(m);
+  const co = coordination(m, { flows: r.flows.map(f => f.s) });
+  assert.equal(co.rows.length, 2);
+  const [down, up] = co.rows;
+  assert.ok(down.ifault < up.ifault, 'the fault current falls along the feeder');
+  assert.ok(down.t < up.t && down.margin > 0.2, 'selective with margin: ' + down.margin);
+  assert.equal(down.status, 'ok'); assert.equal(up.status, 'ok');
+  assert.ok(Math.abs(down.iload - 195) < 5 && Math.abs(up.iload - 326) < 5, 'load currents');
+  // a badly set upstream device is flagged
+  const m2 = load('protection'); m2.branches[0].prot = { in: 400, curve: 'SI', tms: 0.02, inst: 0 };
+  const bad = coordination(m2, { flows: r.flows.map(f => f.s) });
+  assert.equal(bad.rows.find(d => d.k === 1).status, 'not_selective');
+  // an undersized device is flagged too
+  const m3 = load('protection'); m3.branches[1].prot = { in: 100, curve: 'SI', tms: 0.1, inst: 0 };
+  assert.equal(coordination(m3, { flows: r.flows.map(f => f.s) }).rows.find(d => d.k === 1).status, 'overload');
 });
 
 test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {
