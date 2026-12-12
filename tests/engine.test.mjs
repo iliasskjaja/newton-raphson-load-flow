@@ -355,6 +355,13 @@ test('transient stability: stationary without a fault, and a critical clearing t
   assert.ok(swing(heavy, { bus: 0, tclear: 0.25, tmax: 4 }).maxSlip < swing(m, { bus: 0, tclear: 0.25, tmax: 4 }).maxSlip);
 });
 
+test('IEEE 57-bus case solves to the published operating point', () => {
+  const m = load('ieee57'), r = solve(m);
+  assert.ok(r.iterations <= 6, 'iterations ' + r.iterations);
+  assert.ok(Math.abs(r.totalLoss - 27.86) < 0.05, 'total loss ' + r.totalLoss + ' MW'); // published figure
+  assert.ok(Math.min(...r.vm) > 0.9 && Math.max(...r.vm) < 1.07);
+});
+
 test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {
   const m = modelFromCase({ name: 'built', base_mva: 100, base_kv: 20, unit: 'pu', vmin: 0.95, vmax: 1.05,
     buses: [{ id: 'A', name: 'A', type: 'swing', kv: 20, vm: 1 }, { id: 'B', name: 'B', type: 'pq', kv: 400, vm: 1 }],

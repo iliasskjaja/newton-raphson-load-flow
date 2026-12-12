@@ -13,7 +13,7 @@ import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensatio
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
+const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['ieee57', 'IEEE 57 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -1072,6 +1072,7 @@ function scHTML() {
       ${S.sc.std === 'ansi' ? '' : `<label>${t('sc_c')} <select id="sc-c"><option value="1.1" ${S.sc.c === 1.1 ? 'selected' : ''}>1.10 (${t('sc_max')})</option><option value="1" ${S.sc.c === 1 ? 'selected' : ''}>1.00 (${t('sc_min')})</option></select></label>`}
       <label>Rf (ohm) <input type="number" id="sc-rf" step="0.01" min="0" value="${S.sc.rf || 0}" style="width:78px"></label>
       <label>Xf (ohm) <input type="number" id="sc-xf" step="0.01" min="0" value="${S.sc.xf || 0}" style="width:78px"></label>
+      <button id="sc-csv" class="ghost">${t('sc_csv')}</button>
       <button id="sc-report" class="ghost">${t('sc_report')}</button>
     </div>
     <div class="kpis">
@@ -1113,6 +1114,29 @@ function scCompare(four) {
   return `<h3>${t('sc_cmp')}</h3>` + mkTable([t('sc_type'), `${t('sc_studio')} (kA)`, `${t('sc_etap')} (kA)`, t('sc_cmp_delta')], [rows]) +
     `<p class="note">${t('sc_cmp_note')}${big ? ' ' + t('sc_neutral_note') : ''}</p>`;
 }
+function scCSV() {
+  const R = scResult(); if (R.err) { toast(t('sc_nosrc')); return; }
+  const { all, four, F } = R, m = S.model, q = x => '"' + String(x).replace(/"/g, '""') + '"';
+  const lines = [];
+  lines.push([t('sc_csv_head'), m.name || S.caseName, S.sc.std === 'ansi' ? 'ANSI' : 'IEC 60909', 'c=' + (S.sc.std === 'ansi' ? 1 : S.sc.c)].map(q).join(','));
+  lines.push('');
+  lines.push([t('sc_all')].map(q).join(','));
+  lines.push(['Bus', 'kV', "Ik3'' (kA)", 'ip (kA)', "Sk'' (MVA)", "Ik2'' (kA)", "Ik1'' (kA)", "Ik2E'' (kA)", 'R/X'].map(q).join(','));
+  all.forEach(r => lines.push([r.bus, r.kv, r.ik3.toFixed(4), r.ip3.toFixed(4), r.sk3.toFixed(1), r.ik2.toFixed(4), r.ik1.toFixed(4), r.ik2e.toFixed(4), r.rx.toFixed(4)].map(q).join(',')));
+  lines.push('');
+  lines.push([t('sc_phase') + ' - ' + F.bus + ' - ' + t('sc_' + S.sc.type)].map(q).join(','));
+  lines.push(['Phase', 'I (kA)', 'angle (deg)'].map(q).join(','));
+  ['a', 'b', 'c'].forEach((ph, i) => lines.push(['I' + ph, F.phase[i].toFixed(4), (Math.atan2(F.pu[i][1], F.pu[i][0]) * 180 / Math.PI).toFixed(2)].map(q).join(',')));
+  lines.push('');
+  lines.push([t('sc_contrib')].map(q).join(','));
+  lines.push([t('pal_gen'), t('bus'), 'kA', '%'].map(q).join(','));
+  F.contributions.forEach(c => lines.push([c.name, c.bus, c.max.toFixed(4), (100 * c.max / F.ik).toFixed(2)].map(q).join(',')));
+  lines.push('');
+  lines.push([t('rep_case_params')].map(q).join(','));
+  FAULTS.forEach(tp => lines.push([t('sc_' + tp), four[tp].ik.toFixed(4), four[tp].ip.toFixed(4)].map(q).join(',')));
+  download('court-circuit_' + (m.name || S.caseName).replace(/[^\w-]+/g, '_') + '.csv', 'text/csv;charset=utf-8', '\ufeff' + lines.join('\r\n'));
+}
+
 function bindSc() {
   const sel = $('#sc-bus'); if (sel) sel.onchange = () => { S.sc.bus = +sel.value; renderTab(); renderDiagram($('#diagram')); };
   const c = $('#sc-c'); if (c) c.onchange = () => { S.sc.c = +c.value; renderTab(); };
@@ -1120,6 +1144,7 @@ function bindSc() {
   const rf = $('#sc-rf'); if (rf) rf.onchange = () => { S.sc.rf = Math.max(0, +rf.value || 0); renderTab(); };
   const xf = $('#sc-xf'); if (xf) xf.onchange = () => { S.sc.xf = Math.max(0, +xf.value || 0); renderTab(); };
   const rp = $('#sc-report'); if (rp) rp.onclick = () => scReport();
+  const cs = $('#sc-csv'); if (cs) cs.onclick = () => scCSV();
   document.querySelectorAll('#sc-type button').forEach(b => { b.onclick = () => { S.sc.type = b.dataset.type; renderTab(); }; });
   document.querySelectorAll('[data-scbus]').forEach(r => { r.onclick = () => { S.sc.bus = +r.dataset.scbus; renderTab(); renderDiagram($('#diagram')); }; });
 }
