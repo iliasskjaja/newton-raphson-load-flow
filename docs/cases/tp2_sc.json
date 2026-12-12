@@ -1,0 +1,26 @@
+{
+ "name": "TP2 - défaut au JB4 (20/400 kV)",
+ "source": "TP Réseaux électriques, cas 4 jeux de barres (base 100 MVA, 50 Hz)",
+ "base_mva": 100,
+ "base_kv": 20,
+ "unit": "pu",
+ "vmin": 0.95,
+ "vmax": 1.05,
+ "buses": [
+  { "id": "JB1", "name": "JB1 20 kV", "type": "swing", "kv": 20, "vm": 1.0, "x": 130, "y": 150 },
+  { "id": "JB2", "name": "JB2 400 kV", "type": "pq", "kv": 400, "vm": 1.0, "x": 430, "y": 150 },
+  { "id": "JB3", "name": "JB3 400 kV", "type": "pq", "kv": 400, "vm": 1.0, "x": 720, "y": 150 },
+  { "id": "JB4", "name": "JB4 20 kV", "type": "pq", "kv": 20, "vm": 1.0, "x": 720, "y": 430 }
+ ],
+ "gens": [
+  { "bus": "JB1", "name": "G1 100 MVA", "mode": "slack", "pg": 0, "vg": 1.0, "mva": 100, "xdpp": 0.12, "x0x": 0.4167, "xn": 0.16, "grounded": true, "rx": 0.05, "cosphi": 0.9 },
+  { "bus": "JB4", "name": "Syn1 100 MVA", "mode": "pq", "pg": 0, "qg": 0, "vg": 1.0, "mva": 100, "xdpp": 0.12, "x0x": 0.4167, "xn": 0.16, "grounded": true, "rx": 0.05, "cosphi": 0.9, "motor": true }
+ ],
+ "branches": [
+  { "from": "JB1", "to": "JB2", "kind": "trafo", "r": 0, "x": 0.07, "r0": 0, "x0": 0.07, "group": "YNyn", "mva": 100, "tap": 1, "len": 1 },
+  { "from": "JB2", "to": "JB3", "r": 0, "x": 0.15, "r0": 0, "x0": 0.5, "len": 1 },
+  { "from": "JB3", "to": "JB4", "kind": "trafo", "r": 0, "x": 0.07, "r0": 0, "x0": 0.07, "group": "YNyn", "mva": 100, "tap": 1, "len": 1 }
+ ],
+ "sc": { "bus": "JB4", "type": "3ph", "c": 1.1 },
+ "etap_reference": { "standard": "ETAP, facteur de tension 1,10", "3ph": 32.683, "1ph": 9.47, "2ph": 28.312, "2phg": 28.449, "motor_3ph": 25.007, "trafo_3ph": 7.676 }
+}

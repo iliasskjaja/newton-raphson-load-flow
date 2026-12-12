@@ -24,8 +24,8 @@ An AC power flow tool written from scratch: a Python / NumPy package and an inte
 | **Generator limits** | Each generator has optional Pmax and Pmin. The Results alerts flag a generator whose P is outside them (the swing machine's P comes from the solved balance) and one whose S exceeds its machine rating (single generator on the bus). Saved in the JSON. They are checks on the result, not constraints on the solution: the solver does not redispatch (no OPF). |
 | **Dispatch (OPF)** | Fill a, b, c (cost = a + bP + cP², $/h) and Pmin/Pmax on the generators, then the Dispatch tab finds the active powers that minimise the total cost, with the losses from the AC load flow, and can apply them. Reduced problem: active power only, voltages fixed at their setpoints, no voltage or line constraints in the optimisation (they show in the alerts), the swing machine's own limits are reported but not enforced. Checked against the pandapower OPF on a 5-bus case (dispatch within 0.005 MW, cost within 0.05 $/h); the case is in the example list. |
 | **ETAP parity check** | The 3-bus 20 kV TP case (JB1 swing 102 %, G2 40 MW at 101 % with Qmax 35 and Qmin -30, load 120 + j60) is a regression test: V3 = 0.968 pu and losses 2.47 MW, as obtained in ETAP 12.6 and in the MATLAB script, and V3 = 0.946 pu with the load raised 30 %. Only this case is compared; other networks are checked against pandapower. |
-| **Short circuit** | Initial symmetrical short-circuit current at every bus by symmetrical components, IEC 60909 style: three-phase, phase to phase, phase to ground and two phases to ground, with the voltage factor c (maximum or minimum), Sk'' and the peak current. Sources are grid feeders (Sk'' and R/X) or machines (rating and X''d), lines carry R0 and X0 (default three times the positive sequence) and transformers a winding connection for the zero sequence. Loads, shunts and line charging are neglected as in the standard. Three-phase, phase-to-phase and phase-to-ground values are checked against pandapower (`scripts/make_sc_reference.py`, `tests/engine.test.mjs`); the two-phase-to-ground values are checked against the sequence-network relations. |
-| **Cases** | 3-bus 20 kV (the TP network), IEEE 14-bus and IEEE 30-bus from the MATPOWER distribution (taps, shunts, several generators). Import your own JSON case or MATPOWER `.m` file. |
+| **Short circuit** | Pick a bus and a fault type (three-phase, phase to ground, phase to phase, two phases to ground): the tab gives the sequence impedances Z1, Z2 and Z0 seen from that bus, the phase currents Ia, Ib, Ic with their angles, the peak current, and the contribution of every source, with the faulted bus marked on the one-line and clickable. IEC 60909: voltage factor c (1.10 maximum or 1.00 minimum), machine correction K_G from cos phi, transformer correction K_T, sources as grid feeders (Sk'' and R/X) or machines (rating, X''d, X0/X1, neutral reactance Xn), lines with R0 and X0, transformers with their winding connection. A bus carries its own base voltage, so a network with several voltage levels (20/400 kV) is computed in one per-unit system. Loads, shunts and line charging are neglected as in the standard. Checked against pandapower at every bus of the 3-bus and TP2 cases (`scripts/make_sc_reference.py`, `scripts/make_sc_tp2_reference.py`). |
+| **Cases** | 3-bus 20 kV (the TP network), TP2 4-bus 20/400 kV with a fault at JB4, IEEE 14-bus and IEEE 30-bus from the MATPOWER distribution (taps, shunts, several generators). Import your own JSON case or MATPOWER `.m` file. |
 | **Methods** | Newton-Raphson (polar, analytic Jacobian), fast decoupled (XB) and Gauss-Seidel, with Q-limit switching (PV to PQ) for all three. A comparison tab shows iterations, time and a convergence plot. |
 | **Step by step** | For each method: Ybus as a matrix, the state at each iteration, the mismatch bars, then the Jacobian heat map and correction vector (Newton-Raphson), the constant B' and B'' matrices and the two corrections (fast decoupled) or the per-bus update (Gauss-Seidel), and the convergence plot. Scrub or play the iterations; the diagram shows the intermediate voltages and flows. |
 | **Studies** | N-1 on every line and every non-swing generator (voltage limits, ratings, islanding, no solution). Loading margin and PV curve by stepping all loads up until the flow stops converging. A load multiplier slider on the diagram. |
@@ -125,6 +125,21 @@ Result (3 Newton-Raphson iterations, final mismatch 1e-9 pu):
 
 Total active loss: 2.473 MW (L12 0.120, L23 1.086, L13 1.267). pandapower gives the same voltages to 1e-6 pu.
 
+## The TP2 case (4 buses, fault at JB4)
+
+The network of the second TP: JB1 at 20 kV with a 100 MVA generator (X''d = X2 = 12 %, X0 = 5 %, neutral grounded through Xn = 0.16 ohm), T1 and T2 of 100 MVA (X1 = X2 = X0 = 7 %, Yg/Yg, neutrals grounded), the line JB2-JB3 at 400 kV (X1 = X2 = 240 ohm, X0 = 800 ohm, 1 km) and a 100 MVA synchronous motor at JB4 (X''d = X2 = 12 %, X0 = 5 %, Xn = 0.16 ohm). Base 100 MVA, 50 Hz, voltage factor c = 1.10, fault at JB4. The case is `docs/cases/tp2_sc.json`, in the case list.
+
+| Fault at JB4 | Studio | ETAP |
+|--------------|--------|------|
+| Three-phase | 32.949 kA | 32.683 kA |
+| Phase to phase | 28.535 kA | 28.312 kA |
+| Two phases to ground | 31.405 kA | 28.449 kA |
+| Phase to ground | 28.452 kA | 9.470 kA |
+
+Contribution to the three-phase fault: motor 25.315 kA, generator 7.638 kA (ETAP 25.007 and 7.676 kA).
+
+The three-phase and phase-to-phase currents are within 1 % of the ETAP report. The ground-fault currents match it only when the motor neutral is left ungrounded (9.477 and 28.769 kA against 9.470 and 28.449 kA): the ETAP case carries no zero-sequence path for the motor, while the exercise gives X0 = 5 % and Xn = 0.16 ohm. Untick "Neutral grounded" on Syn1 in the inspector to reproduce the ETAP values.
+
 ## Figures
 
 All figures are generated from the solver by `python scripts/make_figures.py` (needs `pip install -e ".[figures]"`) and written to `docs/figures/`.
@@ -163,7 +178,7 @@ Run with `enforce_q_lims=True`. Nominal case: voltages differ by less than 1e-10
 
 ## Limits
 
-A bus switched from PV to PQ is not switched back. One generator per bus (several generators at the same bus are summed on import). Balanced three-phase positive-sequence model only. Dense linear algebra, so it is meant for networks up to a few hundred buses.
+A bus switched from PV to PQ is not switched back. One generator per bus (several generators at the same bus are summed on import). Balanced three-phase positive-sequence model only. Dense linear algebra, so it is meant for networks up to a few hundred buses. The short-circuit module is the IEC 60909 symmetrical-component model: no d.c. component, no thermal equivalent current, and the peak current uses kappa from the R/X at the fault (method B) with the resistances entered in the case.
 
 ## License
 

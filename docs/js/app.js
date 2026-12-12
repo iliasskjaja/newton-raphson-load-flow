@@ -4,14 +4,14 @@ import {
 } from './loadflow.js';
 import { blankModel, addBus, addGen, addLoad, addShunt, addBranch, deleteItems, duplicateItems, itemsInRect, keyOf, setGenCategory, saveGenCategory, setLoadCategory, setLoadPct } from './edit.js';
 import { STR } from './i18n.js';
-import { shortCircuit } from './shortcircuit.js';
+import { shortCircuit, faultAt } from './shortcircuit.js';
 import { economicDispatch } from './opf.js';
 import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensation.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['three_bus', '3-bus 20 kV (TP)'], ['ieee14', 'IEEE 14-bus'], ['ieee30', 'IEEE 30-bus'], ['opf5', '5-bus dispatch example']];
+const CASES = [['three_bus', '3-bus 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 buses, fault at JB4'], ['ieee14', 'IEEE 14-bus'], ['ieee30', 'IEEE 30-bus'], ['opf5', '5-bus dispatch example']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -21,7 +21,7 @@ const S = {
   flows: null, angles: false, names: true, heatBus: 'v', heatLine: 'load',
   tab: 'results', stepIter: 0, playing: null,
   n1: { vmin: 0.95, vmax: 1.05, data: null }, pvBus: null,
-  sc: { c: 1.1 },
+  sc: { c: 1.1, bus: null, type: '3ph' },
   study: { tol: 1e-8, maxIter: 0, flat: true }, units: 'pu', alert: { vmlo: 0.98, vmhi: 1.02, lmarg: 95 },
   hist: [], histIdx: -1, cases: {},
 };
@@ -260,6 +260,12 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     if (S.names && String(b.name) !== String(b.id)) out += `<text x="${b.x + R0 + 4 + (b.lab ? b.lab[0] : 0)}" y="${b.y + 11 + (b.lab ? b.lab[1] : 0)}" font-size="10" fill="${muted}" pointer-events="none">${esc(b.name)}</text>`;
     out += '</g>';
   });
+  if (S.tab === 'sc' && Number.isInteger(S.sc.bus) && m.buses[S.sc.bus]) {
+    const b = m.buses[S.sc.bus];
+    out += `<g pointer-events="none"><circle cx="${b.x}" cy="${b.y}" r="27" fill="#ef4444" fill-opacity=".14"/><circle cx="${b.x}" cy="${b.y}" r="21" fill="none" stroke="#f87171" stroke-width="2" stroke-dasharray="5 4"/>` +
+      `<g transform="translate(${b.x + 20} ${b.y + 20})"><path d="M0 -13 L-5 1 L0 1 L-3 13 L7 -3 L1 -3 Z" fill="#f87171" stroke="#7f1d1d" stroke-width=".8"/></g>` +
+      `<text x="${b.x + 32}" y="${b.y + 33}" font-size="10.5" fill="#fca5a5" font-family="ui-monospace,monospace">${t('sc_fault_at')}</text></g>`;
+  }
   if (interactive && S.band) { const b = S.band; out += `<rect x="${Math.min(b.x0, b.x1)}" y="${Math.min(b.y0, b.y1)}" width="${Math.abs(b.x1 - b.x0)}" height="${Math.abs(b.y1 - b.y0)}" fill="#38bdf8" fill-opacity=".12" stroke="#38bdf8" stroke-dasharray="5 4" pointer-events="none"/>`; }
   svgEl.innerHTML = out;
 }
@@ -377,7 +383,7 @@ function renderInspector() {
     h += `<h3>${t('gen_rating')}</h3>` + fld(t('pmax'), 'pmax', g.pmax) + fld(t('pmin'), 'pmin', g.pmin) + `<p class="note">${t('gen_rating_note')}</p>`;
     h += `<h3>${t('opf_cost')}</h3>` + fld('a ($/h)', 'cost_a', g.cost && g.cost.a) + fld('b ($/MWh)', 'cost_b', g.cost && g.cost.b) + fld('c ($/MW²h)', 'cost_c', g.cost && g.cost.c) + `<p class="note">${t('opf_cost_note')}</p>`;
     h += `<h3>${t('sc_data')}</h3>` + fld(t('sc_sk'), 'sk', g.sk) + fld(t('sc_mva'), 'mva', g.mva) + fld(t('sc_xdpp'), 'xdpp', g.xdpp) + fld(t('sc_rx'), 'rx', g.rx) + fld(t('sc_x0x'), 'x0x', g.x0x) +
-      chk(t('sc_grounded'), 'grounded', g.grounded !== false) + `<p class="note">${t('sc_note')}</p>`;
+      chk(t('sc_grounded'), 'grounded', g.grounded !== false) + fld(t('sc_xn'), 'xn', g.xn) + fld(t('sc_cosphi'), 'cosphi', g.cosphi) + `<p class="note">${t('sc_note')}</p>`;
     if (R && g.on) {
       const b = g.bus, others = m.gens.filter((x, k) => k !== it.i && x.on && x.bus === b && x.mode !== 'slack').reduce((a, x) => a + x.p, 0);
       if (g.mode === 'slack') h += `<h3>${t('result_here')}</h3>` + kv([[t('col_pg'), f(R.pGen[b] - others, 2)], [t('col_qg'), f(R.qGen[b], 2)], ['V', f(R.vm[b], 4)]]);
@@ -598,6 +604,10 @@ function initDiagram() {
   const svg = $('#diagram');
   svg.addEventListener('pointerdown', ev => {
     if (dbl(ev)) return;
+    if (S.tab === 'sc' && S.tool === 'select') {
+      const hit0 = itemOf(ev.target);
+      if (hit0 && hit0.type === 'bus') { S.sc.bus = hit0.i; S.sel = [hit0]; renderTab(); renderDiagram(svg); ev.preventDefault(); return; }
+    }
     const p0 = svgPoint(ev), labEl = ev.target.closest('[data-lab],[data-flab],[data-via]');
     if (S.tool === 'select' && labEl) {
       const tgt = labEl.dataset.lab !== undefined ? S.model.buses[+labEl.dataset.lab] : labEl.dataset.flab !== undefined ? S.model.branches[+labEl.dataset.flab] : null;
@@ -916,17 +926,75 @@ function n1HTML() {
     `<div class="steps"><label>${t('n1_vmin')} <input type="number" id="n1-vmin" step="0.01" value="${S.n1.vmin}" style="width:80px"></label><label>${t('n1_vmax')} <input type="number" id="n1-vmax" step="0.01" value="${S.n1.vmax}" style="width:80px"></label><b>${t('n1_summary', { ok, n: data.length, bad, ng })}</b></div>` +
     mkTable([t('n1_elem'), t('n1_status'), t('n1_lowest'), t('col_loss'), t('n1_viol'), ''], rows, { left: [0, 1, 4] });
 }
+function scResult() {
+  const base = scenarioBase();
+  let all;
+  try { all = shortCircuit(base, { c: S.sc.c }); } catch (e) { return { err: e.message }; }
+  if (!Number.isInteger(S.sc.bus) || !base.buses[S.sc.bus]) { let w = 0; all.forEach((r, i) => { if (r.ik3 > all[w].ik3) w = i; }); S.sc.bus = w; }
+  const four = {};
+  try { FAULTS.forEach(tp => { four[tp] = faultAt(base, { c: S.sc.c, bus: S.sc.bus, type: tp }); }); } catch (e) { return { err: e.message }; }
+  return { all, four, F: four[S.sc.type] || four['3ph'] };
+}
+const FAULTS = ['3ph', '1ph', '2ph', '2phg'];
+const kpi = (label, value, unit, sub) => `<div class="kpi"><span>${label}</span><b>${value}<i>${unit}</i></b>${sub ? `<em>${sub}</em>` : ''}</div>`;
+const deg = c => (Math.atan2(c[1], c[0]) * 180 / Math.PI);
+
 function scHTML() {
-  const m = S.model;
-  let rows;
-  try { rows = shortCircuit(scenarioBase(), { c: S.sc.c }); } catch (e) { return `<p class="note">${t('sc_nosrc')}</p>`; }
+  const m = S.model, R = scResult();
+  if (R.err) return `<p class="note">${t('sc_nosrc')}</p>`;
+  const { all, four, F } = R, zb = F.kv * F.kv / m.baseMVA;
+  const busOpts = m.buses.map((b, i) => `<option value="${i}" ${i === S.sc.bus ? 'selected' : ''}>${esc(b.name)} - ${f(b.kv || m.baseKV, 0)} kV</option>`).join('');
+  const typeBtn = FAULTS.map(tp => `<button data-type="${tp}" class="${S.sc.type === tp ? 'on' : ''}">${t('sc_' + tp)}</button>`).join('');
   const kA = x => f(x, 3);
-  const body = rows.map(r => `<tr><td class="l">${esc(r.bus)}</td><td>${kA(r.ik3)}</td><td>${kA(r.ip3)}</td><td>${f(r.sk3, 1)}</td><td>${kA(r.ik2)}</td><td>${kA(r.ik1)}</td><td>${kA(r.ik2e)}</td><td>${f(r.rx, 3)}</td></tr>`);
-  const worst = rows.reduce((a2, r) => (r.ik3 > a2.ik3 ? r : a2), rows[0]);
-  return `<p class="note">${t('sc_intro')}</p><div class="steps"><label>${t('sc_c')} <select id="sc-c"><option value="1.1" ${S.sc.c === 1.1 ? 'selected' : ''}>1.10 (${t('sc_max')})</option><option value="1" ${S.sc.c === 1 ? 'selected' : ''}>1.00 (${t('sc_min')})</option></select></label><b>${t('sc_worst', { b: esc(worst.bus), i: f(worst.ik3, 2) })}</b></div>` +
-    mkTable([t('bus'), "Ik3'' (kA)", 'ip (kA)', "Sk'' (MVA)", "Ik2'' (kA)", "Ik1'' (kA)", "Ik2E'' (kA)", 'R/X'], body) + `<p class="note">${t('sc_note2')}</p>`;
+  let h = `<p class="note">${t('sc_intro')}</p>
+    <div class="steps">
+      <label>${t('sc_pick')} <select id="sc-bus">${busOpts}</select></label>
+      <label>${t('sc_type')} <span class="seg" id="sc-type">${typeBtn}</span></label>
+      <label>${t('sc_c')} <select id="sc-c"><option value="1.1" ${S.sc.c === 1.1 ? 'selected' : ''}>1.10 (${t('sc_max')})</option><option value="1" ${S.sc.c === 1 ? 'selected' : ''}>1.00 (${t('sc_min')})</option></select></label>
+    </div>
+    <div class="kpis">
+      ${kpi(t('sc_ik'), kA(F.ik), 'kA', `${t('sc_type')}: ${t('sc_' + S.sc.type)}`)}
+      ${kpi(t('sc_ip'), kA(F.ip), 'kA', `kappa = ${f(F.kappa, 3)}`)}
+      ${kpi(t('sc_skk'), f(F.sk, 0), 'MVA', `Un = ${f(F.kv, 0)} kV`)}
+      ${kpi(t('sc_z1'), f(Math.hypot(...F.z1) * zb, 3), 'ohm', `R/X = ${f(F.rx, 3)}`)}
+    </div>
+    <div class="grid2">
+      <div><h3>${t('sc_ztitle')}</h3>${mkTable([t('bus'), 'pu', 'ohm'], [
+        `<tr><td class="l">${t('sc_z1')}</td><td>${f(F.z1[0], 4)} + j${f(F.z1[1], 4)}</td><td>${f(Math.hypot(...F.z1) * zb, 3)}</td></tr>`,
+        `<tr><td class="l">${t('sc_z2')}</td><td>${f(F.z2[0], 4)} + j${f(F.z2[1], 4)}</td><td>${f(Math.hypot(...F.z2) * zb, 3)}</td></tr>`,
+        `<tr><td class="l">${t('sc_z0')}</td><td>${f(F.z0[0], 4)} + j${f(F.z0[1], 4)}</td><td>${f(Math.hypot(...F.z0) * zb, 3)}</td></tr>`,
+      ])}</div>
+      <div><h3>${t('sc_phase')}</h3>${mkTable(['', 'kA', t('sc_angle'), t('sc_share')], ['a', 'b', 'c'].map((ph, i) =>
+        `<tr><td class="l">I${ph}</td><td>${kA(F.phase[i])}</td><td>${f(deg(F.pu[i]), 1)}&deg;</td><td>${f(100 * F.phase[i] / Math.max(...F.phase), 0)} %</td></tr>`))}</div>
+    </div>
+    <h3>${t('sc_contrib')}</h3>${mkTable([t('pal_gen'), t('bus'), 'kA', t('sc_share')], F.contributions.map(c =>
+      `<tr><td class="l">${esc(c.name)}</td><td class="l">${esc(c.bus)}</td><td><b>${kA(c.max)}</b></td><td>${f(100 * c.max / F.ik, 1)} %</td></tr>`))}
+    ${scCompare(four)}
+    <h3>${t('sc_all')}</h3>${mkTable([t('bus'), 'kV', "Ik3'' (kA)", 'ip (kA)', "Sk'' (MVA)", "Ik2'' (kA)", "Ik1'' (kA)", "Ik2E'' (kA)", 'R/X'],
+      all.map((r, i) => `<tr class="click" data-scbus="${i}" style="${i === S.sc.bus ? 'outline:1px solid #f87171;outline-offset:-1px' : ''}"><td class="l">${esc(r.bus)}</td><td>${f(r.kv, 0)}</td><td>${kA(r.ik3)}</td><td>${kA(r.ip3)}</td><td>${f(r.sk3, 1)}</td><td>${kA(r.ik2)}</td><td>${kA(r.ik1)}</td><td>${kA(r.ik2e)}</td><td>${f(r.rx, 3)}</td></tr>`))}
+    <p class="note">${t('sc_note2')} ${t('sc_click')}</p>`;
+  return h;
 }
 
+function scCompare(four) {
+  const ref = (S.cases[S.caseName] || {}).etap_reference;
+  if (!ref) return '';
+  const rows = FAULTS.map(tp => {
+    const r = ref[tp]; if (!r) return '';
+    const d = 100 * (four[tp].ik - r) / r;
+    const col = Math.abs(d) < 2 ? '#86efac' : Math.abs(d) < 10 ? '#fde68a' : '#fca5a5';
+    return `<tr><td class="l">${t('sc_' + tp)}</td><td>${f(four[tp].ik, 3)}</td><td>${f(r, 3)}</td><td style="color:${col}">${d > 0 ? '+' : ''}${f(d, 1)} %</td></tr>`;
+  }).join('');
+  const big = Math.abs(100 * (four['1ph'].ik - (ref['1ph'] || 1)) / (ref['1ph'] || 1)) > 20;
+  return `<h3>${t('sc_cmp')}</h3>` + mkTable([t('sc_type'), `${t('sc_studio')} (kA)`, `${t('sc_etap')} (kA)`, t('sc_cmp_delta')], [rows]) +
+    `<p class="note">${t('sc_cmp_note')}${big ? ' ' + t('sc_neutral_note') : ''}</p>`;
+}
+function bindSc() {
+  const sel = $('#sc-bus'); if (sel) sel.onchange = () => { S.sc.bus = +sel.value; renderTab(); renderDiagram($('#diagram')); };
+  const c = $('#sc-c'); if (c) c.onchange = () => { S.sc.c = +c.value; renderTab(); };
+  document.querySelectorAll('#sc-type button').forEach(b => { b.onclick = () => { S.sc.type = b.dataset.type; renderTab(); }; });
+  document.querySelectorAll('[data-scbus]').forEach(r => { r.onclick = () => { S.sc.bus = +r.dataset.scbus; renderTab(); renderDiagram($('#diagram')); }; });
+}
 function opfHTML() {
   const m = S.model, dv = m.gens.map((g, k) => k).filter(k => m.gens[k].on && m.gens[k].cost);
   let h = `<p class="note">${t('opf_intro')}</p>`;
@@ -983,7 +1051,7 @@ function renderTab() {
     else if (S.tab === 'step') { body.innerHTML = stepHTML(); bindStep(); renderDiagram($('#diagram')); }
     else if (S.tab === 'methods') body.innerHTML = methodsHTML();
     else if (S.tab === 'n1') { body.innerHTML = n1HTML(); bindN1(); }
-    else if (S.tab === 'sc') { body.innerHTML = scHTML(); const sel = $('#sc-c'); if (sel) sel.onchange = () => { S.sc.c = +sel.value; renderTab(); }; }
+    else if (S.tab === 'sc') { body.innerHTML = scHTML(); bindSc(); renderDiagram($('#diagram')); }
     else if (S.tab === 'opf') { body.innerHTML = opfHTML(); bindOpf(); }
     else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
     body.scrollTop = sc;
@@ -1071,6 +1139,9 @@ function setModel(m, name) {
   S.model = m; S.caseName = name; S.sel = []; S.outage = null; S.lam = 1; $('#lam').value = 1; $('#lam-val').textContent = '1.00';
   S.n1.vmin = m.vmin || 0.95; S.n1.vmax = m.vmax || 1.05;
   S.hist = [snapshot()]; S.histIdx = 0; S.pvBus = null; S.stepIter = 0; stopPlay();
+  const sc0 = (S.cases[name] || {}).sc;
+  S.sc = { c: sc0 && sc0.c ? sc0.c : 1.1, type: (sc0 && sc0.type) || '3ph', bus: null };
+  if (sc0 && sc0.bus) { const bi = m.buses.findIndex(b => String(b.name) === String(sc0.bus) || String(b.id) === String(sc0.bus)); if (bi >= 0) S.sc.bus = bi; }
   S.flows = m.buses.length <= 14; S.clip = null; $('#o-flows').checked = S.flows;
   if (![...$('#sel-case').options].some(o => o.value === name)) { const o = document.createElement('option'); o.value = name; o.textContent = m.name || name; $('#sel-case').appendChild(o); }
   $('#sel-case').value = name; updateUndo(); recompute();

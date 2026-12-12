@@ -177,7 +177,8 @@ test('per-bus load output matches the load models', () => {
   assert.ok(Math.abs(qGen - qLoad - r.totalLossQ) < 1e-6, 'reactive balance');
 });
 
-import { shortCircuit } from '../docs/js/shortcircuit.js';
+import { shortCircuit, faultAt } from '../docs/js/shortcircuit.js';
+const scTp2 = JSON.parse(fs.readFileSync(new URL('./sc_tp2_reference.json', import.meta.url)));
 const scRef = JSON.parse(fs.readFileSync(new URL('./sc_reference.json', import.meta.url)));
 test('short circuit: 3-phase, 2-phase and 1-phase-to-ground at every bus match pandapower (IEC 60909, maximum case)', () => {
   const m = load('three_bus');
@@ -203,6 +204,45 @@ test('short circuit: sequence relations, a generator adds current, an open zero-
   shortCircuit(m2).forEach(x => assert.ok(x.ik1 < 1e-3));
   // no source data at all is reported
   const m3 = load('ieee14'); assert.throws(() => shortCircuit(m3), /no_sc_source/);
+});
+
+test('TP2 case: three-phase and two-phase fault currents match pandapower at every bus (per-bus base voltage)', () => {
+  const m = load('tp2_sc');
+  const r = shortCircuit(m, { c: 1.1 });
+  assert.deepEqual(r.map(x => x.kv), [20, 400, 400, 20]);
+  r.forEach((x, i) => {
+    assert.ok(Math.abs(x.ik3 - scTp2['3ph'][i]) < 2e-3 * scTp2['3ph'][i], '3ph bus ' + i + ': ' + x.ik3 + ' vs ' + scTp2['3ph'][i]);
+    assert.ok(Math.abs(x.ik2 - scTp2['2ph'][i]) < 2e-3 * scTp2['2ph'][i], '2ph bus ' + i + ': ' + x.ik2 + ' vs ' + scTp2['2ph'][i]);
+    assert.ok(Math.abs(x.ip3 - scTp2['ip3'][i]) < 1e-2 * scTp2['ip3'][i], 'ip bus ' + i);
+  });
+});
+
+test('TP2 case: fault at JB4, phase currents of the four fault types and the contribution of each source', () => {
+  const m = load('tp2_sc');
+  const f3 = faultAt(m, { c: 1.1, bus: 3, type: '3ph' });
+  assert.ok(Math.abs(f3.ik - 32.95) < 0.05, 'three-phase at JB4: ' + f3.ik); // ETAP 32.683 kA
+  assert.ok(Math.abs(f3.ip - 87.85) < 0.5); // ETAP 87.045 kA
+  assert.ok(Math.abs(f3.total[0] - f3.phase[0]) < 1e-9 * f3.ik, 'contributions add up to the fault current');
+  assert.ok(Math.abs(f3.contributions[0].max - 25.32) < 0.1 && f3.contributions[0].motor); // ETAP 25.007 kA
+  assert.ok(Math.abs(f3.contributions[1].max - 7.64) < 0.1); // ETAP 7.676 kA
+  const f1 = faultAt(m, { c: 1.1, bus: 3, type: '1ph' }), f2 = faultAt(m, { c: 1.1, bus: 3, type: '2ph' }), f2g = faultAt(m, { c: 1.1, bus: 3, type: '2phg' });
+  assert.ok(Math.abs(f3.phase[0] - f3.phase[1]) < 1e-9 && Math.abs(f3.phase[1] - f3.phase[2]) < 1e-9);
+  assert.ok(f2.phase[0] < 1e-9 && Math.abs(f2.phase[1] - f2.phase[2]) < 1e-9 && Math.abs(f2.ik / f3.ik - Math.sqrt(3) / 2) < 1e-9);
+  assert.ok(f1.phase[1] < 1e-9 && f1.phase[2] < 1e-9);
+  assert.ok(Math.abs(f1.seq.i0 - f1.seq.i1) < 1e-9 && Math.abs(f1.seq.i2 - f1.seq.i1) < 1e-9, 'I0 = I1 = I2 for a single-phase fault');
+  assert.ok(f2g.phase[1] > f2.phase[1], 'the ground path raises the two-phase current');
+});
+
+test('TP2 case: the motor neutral decides the ground-fault current, as in the ETAP report', () => {
+  const m = load('tp2_sc'), open = cloneModel(m);
+  open.gens[1].grounded = false;
+  const grounded = faultAt(m, { c: 1.1, bus: 3, type: '1ph' }), iso = faultAt(open, { c: 1.1, bus: 3, type: '1ph' });
+  assert.ok(Math.abs(iso.ik - 9.477) < 0.02, 'isolated motor neutral: ' + iso.ik); // ETAP 9.470 kA
+  assert.ok(Math.abs(faultAt(open, { c: 1.1, bus: 3, type: '2phg' }).ik - 28.77) < 0.05); // ETAP 28.449 kA
+  assert.ok(grounded.ik > 3 * iso.ik);
+  // the voltage factor and the bus position change the result as expected
+  assert.ok(faultAt(m, { c: 1.0, bus: 3, type: '3ph' }).ik < faultAt(m, { c: 1.1, bus: 3, type: '3ph' }).ik);
+  assert.ok(faultAt(m, { c: 1.1, bus: 1, type: '3ph' }).ik < 1.5);
 });
 
 test('layout details survive export and import: component offsets, label offsets, line waypoints', () => {
