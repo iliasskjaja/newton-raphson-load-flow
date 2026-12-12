@@ -182,6 +182,7 @@ import { coordination, tripTime } from '../docs/js/protection.js';
 import { swing, criticalTime } from '../docs/js/stability.js';
 import { motorStart } from '../docs/js/starting.js';
 import { earthing, electrodeR } from '../docs/js/earthing.js';
+import { reliability } from '../docs/js/reliability.js';
 const scTp2 = JSON.parse(fs.readFileSync(new URL('./sc_tp2_reference.json', import.meta.url)));
 const scRef = JSON.parse(fs.readFileSync(new URL('./sc_reference.json', import.meta.url)));
 test('short circuit: 3-phase, 2-phase and 1-phase-to-ground at every bus match pandapower (IEC 60909, maximum case)', () => {
@@ -393,6 +394,19 @@ test('earthing: Dwight resistance, IEEE 80 permissible touch and step, and the v
   // a low current with a big electrode passes
   const ok = earthing({ kind: 'rod', rho: 100, L: 3, d: 0.016, i: 10, ts: 1, rhoS: 3000, cs: 0.7 });
   assert.equal(ok.okTouch, true);
+});
+
+test('reliability: SAIFI and SAIDI of a radial feeder', () => {
+  const m = load('reliability'), r = reliability(m);
+  const jb2 = r.rows.find(x => x.bus === 'JB2 village'), jb3 = r.rows.find(x => x.bus === 'JB3 hameau');
+  assert.ok(Math.abs(jb2.lam - 0.1) < 1e-12 && Math.abs(jb2.U - 0.4) < 1e-12);
+  assert.ok(Math.abs(jb3.lam - 0.3) < 1e-12 && Math.abs(jb3.U - 1.6) < 1e-12, 'the hameau sees both branches');
+  assert.ok(Math.abs(r.saifi - 25 / 150) < 1e-12, 'SAIFI ' + r.saifi);
+  assert.ok(Math.abs(r.saidi - 120 / 150) < 1e-12, 'SAIDI ' + r.saidi);
+  assert.ok(Math.abs(r.caidi - r.saidi / r.saifi) < 1e-12 && r.asai > 0.999);
+  // no customers, no index
+  const m2 = load('reliability'); m2.buses.forEach(b => { delete b.cust; });
+  assert.equal(reliability(m2).sumN, 0);
 });
 
 test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {

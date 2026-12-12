@@ -1,0 +1,20 @@
+{
+ "name": "Départ rural (fiabilité)",
+ "source": "exemple de fiabilité : deux départs en cascade, taux de défaillance et temps de réparation saisis",
+ "base_mva": 100,
+ "base_kv": 20,
+ "unit": "pu",
+ "vmin": 0.95,
+ "vmax": 1.05,
+ "buses": [
+  { "id": "JB1", "name": "JB1 poste source", "type": "swing", "kv": 20, "vm": 1.0, "x": 180, "y": 300 },
+  { "id": "JB2", "name": "JB2 village", "type": "pq", "kv": 20, "vm": 1.0, "x": 480, "y": 300, "cust": 100 },
+  { "id": "JB3", "name": "JB3 hameau", "type": "pq", "kv": 20, "vm": 1.0, "x": 800, "y": 300, "cust": 50 }
+ ],
+ "gens": [ { "bus": "JB1", "name": "Réseau amont", "mode": "slack", "pg": 0, "vg": 1.0, "sk": 500, "rx": 0.1 } ],
+ "loads": [ { "bus": "JB2", "name": "L2", "p": 4, "q": 2 }, { "bus": "JB3", "name": "L3", "p": 3, "q": 1.5 } ],
+ "branches": [
+  { "from": "JB1", "to": "JB2", "r": 0.02, "x": 0.08, "len": 2, "lam": 0.1, "rep": 4 },
+  { "from": "JB2", "to": "JB3", "r": 0.03, "x": 0.12, "len": 2, "lam": 0.2, "rep": 6 }
+ ]
+}

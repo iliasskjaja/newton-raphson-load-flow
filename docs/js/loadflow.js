@@ -22,7 +22,7 @@ export function modelFromCase(d) {
   const buses = d.buses.map((bd, i) => {
     idx[bd.id] = i;
     return { id: bd.id, name: String(bd.name !== undefined ? bd.name : bd.id), type: bd.type || 'pq', vm: bd.vm || 1, va: bd.va || 0,
-      pd: 0, qd: 0, gs: 0, bs: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: bd.x, y: bd.y, lab: bd.lab, kv: bd.kv };
+      pd: 0, qd: 0, gs: 0, bs: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: bd.x, y: bd.y, lab: bd.lab, kv: bd.kv, cust: bd.cust };
   });
   const gens = [], loads = [], shunts = [];
   // loads and shunts: explicit element lists win, otherwise one element per bus from the bus columns
@@ -56,6 +56,8 @@ export function modelFromCase(d) {
     if (br.r0 !== undefined) { o.r0 = br.r0 * k; o.x0 = br.x0 * k; }
     if (br.group) o.group = br.group;
     if (br.prot) o.prot = br.prot;
+    if (br.lam) o.lam = br.lam;
+    if (br.rep) o.rep = br.rep;
     return o;
   });
   const m = { name: d.name || '', source: d.source || '', baseMVA, baseKV: d.base_kv || 1, vmin: d.vmin || 0.95, vmax: d.vmax || 1.05, buses, branches, gens, loads, shunts };
@@ -104,6 +106,7 @@ export function modelToCase(m0) {
     if (b.x !== undefined) { o.x = Math.round(b.x * 10) / 10; o.y = Math.round(b.y * 10) / 10; }
     if (b.lab) o.lab = b.lab;
     if (b.kv) o.kv = b.kv;
+    if (b.cust) o.cust = b.cust;
     return o;
   });
   const id = i => m.buses[i].id;
@@ -125,6 +128,8 @@ export function modelToCase(m0) {
     if (br.r0 !== undefined) { o.r0 = br.r0; o.x0 = br.x0; }
     if (br.group) o.group = br.group;
     if (br.prot) o.prot = br.prot;
+    if (br.lam) o.lam = br.lam;
+    if (br.rep) o.rep = br.rep;
     return o;
   });
   return { name: m.name, source: m.source || '', base_mva: m.baseMVA, base_kv: m.baseKV || 1, unit: 'pu', vmin: m.vmin, vmax: m.vmax, buses, branches, gens, loads, shunts };

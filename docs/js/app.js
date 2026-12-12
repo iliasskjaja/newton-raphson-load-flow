@@ -9,13 +9,14 @@ import { coordination, tripTime, curvePoints, CURVES } from './protection.js';
 import { swing, criticalTime } from './stability.js';
 import { motorStart } from './starting.js';
 import { earthing } from './earthing.js';
+import { reliability } from './reliability.js';
 import { economicDispatch } from './opf.js';
 import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensation.js';
 
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['ieee57', 'IEEE 57 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
+const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3 jeux de barres 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 jeux de barres, défaut au JB4'], ['motor_start', 'Départ moteur 5 MW'], ['protection', 'Départ protégé (coordination)'], ['reliability', 'Départ rural (fiabilité)'], ['ieee14', 'IEEE 14 jeux de barres'], ['ieee30', 'IEEE 30 jeux de barres'], ['ieee57', 'IEEE 57 jeux de barres'], ['opf5', '5 jeux de barres - dispatch']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -361,7 +362,7 @@ function renderInspector() {
     h += `<h2>${t('multi_sel', { n: S.sel.length })}</h2><p class="note">${['bus', 'gen', 'load', 'sh', 'br'].filter(k => c[k]).map(k => `${c[k]} ${t('n_' + k)}`).join(', ')}</p><p class="note">${t('multi_hint')}</p>` + actions();
   } else if (it && it.type === 'bus') {
     const i = it.i, b = m.buses[i];
-    h += `<h2>${t('selected_bus', { n: esc(b.name) })}</h2>` + fld(t('name'), 'name', b.name, 'text') + fld(t('bus_kv'), 'kv', b.kv || m.baseKV) + `<p class="note">${t('bus_kv_note')}</p>`;
+    h += `<h2>${t('selected_bus', { n: esc(b.name) })}</h2>` + fld(t('name'), 'name', b.name, 'text') + fld(t('bus_kv'), 'kv', b.kv || m.baseKV) + fld(t('rel_cust_n'), 'cust', b.cust) + `<p class="note">${t('bus_kv_note')}</p>`;
     const here = (list, type, label) => m[list].map((e, k) => e.bus === i ? `<button class="chip-btn ${e.on ? '' : 'off'}" data-pick="${type}:${k}">${label} ${esc(e.name)}</button>` : '').join('');
     h += `<h3>${t('elements')}</h3><div class="chips">${here('gens', 'gen', 'G')}${here('loads', 'load', 'L')}${here('shunts', 'sh', 'Sh')}</div>`;
     h += `<p class="acts"><button data-add="gen">+ ${t('pal_gen')}</button><button data-add="load">+ ${t('pal_load')}</button><button data-add="sh">+ ${t('pal_shunt')}</button></p>`;
@@ -437,6 +438,7 @@ function renderInspector() {
       h += `<h3>${t('trafo_name')}</h3>` + fld(t('trafo_mva'), 'mva', sn) + fld('%Z', 'zpct', +zp.toPrecision(5)) + fld('X/R', 'xr', +xr.toPrecision(5)) + fld('%R', 'rpct', +(br.r * sn / m.baseMVA * 100).toPrecision(5)) + fld('%X', 'xpct', +(br.x * sn / m.baseMVA * 100).toPrecision(5)) + `<p class="note">${t('trafo_note')}</p>`;
     }
     h += fld(t('tap'), 'tap', br.tap) + fld(t('shift'), 'shift', br.shift) + fld(t('rate'), 'rate', br.rate);
+    h += `<h3>${t('rel_title')}</h3>` + fld(t('rel_lambda') + ' (1/an)', 'lam', br.lam) + fld(t('rel_rep') + ' (h)', 'rep', br.rep) + `<p class="note">${t('rel_branch_note')}</p>`;
     const pr = br.prot || {};
     h += `<h3>${t('prot_title')}</h3>` + selectFld(t('prot_type'), 'prot_type', [['', t('prot_none')], ['brk', t('prot_brk')]], br.prot ? 'brk' : '') +
       (br.prot ? fld(t('prot_in'), 'prot_in', pr.in) + selectFld(t('prot_curve'), 'prot_curve', Object.keys(CURVES).map(c => [c, t('curve_' + c)]), pr.curve || 'SI') + fld(t('prot_tms'), 'prot_tms', pr.tms) + fld(t('prot_inst'), 'prot_inst', pr.inst) + `<p class="note">${t('prot_note')}</p>` : `<p class="note">${t('prot_none_note')}</p>`);
@@ -1270,6 +1272,17 @@ function bindEarth() {
   document.querySelectorAll('#tabbody [data-e]').forEach(el => { el.onchange = () => { const k = el.dataset.e; const val = el.tagName === 'SELECT' ? el.value : parseFloat(el.value); if (val === '' || Number.isNaN(val)) return; S.earth[k] = val; renderTab(); }; });
 }
 
+function relHTML() {
+  const R = reliability(S.model);
+  let h = `<p class="note">${t('rel_intro')}</p>`;
+  if (R.err) return h + `<p class="note">${t('fail', { why: esc(whyText(R.err)) })}</p>`;
+  if (!R.sumN) return h + `<p class="note"><b>${t('rel_empty')}</b></p>`;
+  h += `<div class="kpis">${kpi('SAIFI', f(R.saifi, 3), t('rel_per_year'), t('rel_cust_n') + ' ' + f(R.sumN, 0))}${kpi('SAIDI', f(R.saidi, 2), t('rel_h_year'), 'CAIDI ' + f(R.caidi, 2) + ' h')}${kpi('ASAI', f(100 * R.asai, 3), '%', t('rel_avail'))}</div>`;
+  h += mkTable([t('bus'), t('rel_cust_n'), t('rel_lambda'), t('rel_u'), t('rel_asai')], R.rows.map(r => `<tr><td class="l">${esc(r.bus)}</td><td>${f(r.cust, 0)}</td><td>${f(r.lam, 3)}</td><td>${f(r.U, 2)}</td><td>${f(100 * r.asai, 3)} %</td></tr>`));
+  return h + `<p class="note">${t('rel_note')}</p>`;
+}
+function bindRel() { document.querySelectorAll('#tabbody [data-rel]').forEach(el => { el.onchange = () => { const [kind, i, k] = el.dataset.rel.split(':'); const tgt = kind === 'bus' ? S.model.buses[+i] : S.model.branches[+i]; const v = parseFloat(el.value); if (Number.isNaN(v)) return; tgt[k] = v; pushHistory(); recompute(); }; }); }
+
 function opfHTML() {
   const m = S.model, dv = m.gens.map((g, k) => k).filter(k => m.gens[k].on && m.gens[k].cost);
   let h = `<p class="note">${t('opf_intro')}</p>`;
@@ -1332,6 +1345,7 @@ function renderTab() {
     else if (S.tab === 'stab') { body.innerHTML = stabHTML(); bindStab(); }
     else if (S.tab === 'start') { body.innerHTML = startHTML(); bindStart(); }
     else if (S.tab === 'earth') { body.innerHTML = earthHTML(); bindEarth(); }
+    else if (S.tab === 'rel') { body.innerHTML = relHTML(); bindRel(); }
     else if (S.tab === 'pv') { body.innerHTML = pvHTML(); const sel = $('#pv-bus'); if (sel) sel.onchange = () => { S.pvBus = +sel.value; renderTab(); }; }
     body.scrollTop = sc;
   };
@@ -1443,7 +1457,7 @@ function renderChrome() {
   $('#o-hb').options[0].textContent = t('heat_v'); $('#o-hb').options[1].textContent = t('heat_a'); $('#o-hl').options[0].textContent = t('heat_load'); $('#o-hl').options[1].textContent = t('heat_loss');
   $('#lo-flows').textContent = t('show_flows'); $('#lo-angles').textContent = t('show_angles'); $('#lo-names').textContent = t('show_names');
   $('#lb-title').textContent = t('load_mult'); $('#lb-gen').textContent = t('scale_gen');
-  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', prot: 'tab_prot', stab: 'tab_stab', start: 'tab_start', earth: 'tab_earth', opf: 'tab_opf' };
+  const tabs = { results: 'tab_results', step: 'tab_step', methods: 'tab_methods', n1: 'tab_n1', sc: 'tab_sc', pv: 'tab_pv', prot: 'tab_prot', stab: 'tab_stab', start: 'tab_start', earth: 'tab_earth', rel: 'tab_rel', opf: 'tab_opf' };
   document.querySelectorAll('#tabs button').forEach(b => { b.textContent = t(tabs[b.dataset.tab]); });
   $('#f-1').textContent = t('footer'); $('#f-2').textContent = t('footer2'); $('#f-3').textContent = t('source_text');
   const mo = $('#sel-method'); mo.innerHTML = METHODS.map(me => `<option value="${me}" ${me === S.method ? 'selected' : ''}>${t(me)}</option>`).join('');
