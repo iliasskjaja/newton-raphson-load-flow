@@ -179,6 +179,7 @@ test('per-bus load output matches the load models', () => {
 
 import { shortCircuit, faultAt, motorRating } from '../docs/js/shortcircuit.js';
 import { coordination, tripTime } from '../docs/js/protection.js';
+import { swing, criticalTime } from '../docs/js/stability.js';
 const scTp2 = JSON.parse(fs.readFileSync(new URL('./sc_tp2_reference.json', import.meta.url)));
 const scRef = JSON.parse(fs.readFileSync(new URL('./sc_reference.json', import.meta.url)));
 test('short circuit: 3-phase, 2-phase and 1-phase-to-ground at every bus match pandapower (IEC 60909, maximum case)', () => {
@@ -334,6 +335,24 @@ test('protection: IEC 60255 curve, instantaneous element and coordination betwee
   // an undersized device is flagged too
   const m3 = load('protection'); m3.branches[1].prot = { in: 100, curve: 'SI', tms: 0.1, inst: 0 };
   assert.equal(coordination(m3, { flows: r.flows.map(f => f.s) }).rows.find(d => d.k === 1).status, 'overload');
+});
+
+test('transient stability: stationary without a fault, and a critical clearing time that behaves', () => {
+  const m = load('three_bus');
+  // no fault: nothing moves, and the mechanical power equals the solved injection
+  const s0 = swing(m, { bus: 2, tclear: 0, tmax: 1 });
+  assert.ok(s0.maxSlip < 1e-9, 'no fault means no swing: ' + s0.maxSlip);
+  assert.ok(Math.abs(s0.Pm[0] * 100 - 82.47) < 0.05 && Math.abs(s0.Pm[1] * 100 - 40) < 0.05, 'Pm from the load flow');
+  // a longer fault swings more, and a fault at a machine bus is worse than at the load bus
+  const slips = [0.1, 0.2, 0.4].map(tc => swing(m, { bus: 0, tclear: tc, tmax: 4 }).maxSlip);
+  assert.ok(slips[0] < slips[1] && slips[1] < slips[2], 'more clearing time, more swing');
+  const cct0 = criticalTime(m, { bus: 0, hi: 3 }), cct2 = criticalTime(m, { bus: 2, hi: 3 });
+  assert.ok(cct0 > 0.05 && cct0 < 3 && cct2 > cct0, 'critical time at a machine bus is shorter: ' + cct0 + ' vs ' + cct2);
+  const bad = swing(m, { bus: 0, tclear: cct0 + 0.4, tmax: 4 });
+  assert.ok(!bad.stable || bad.maxSlip > 180, 'beyond the critical time the machine loses synchronism');
+  // a heavier machine swings less
+  const heavy = cloneModel(m); heavy.gens.forEach(g => { g.h *= 4; });
+  assert.ok(swing(heavy, { bus: 0, tclear: 0.25, tmax: 4 }).maxSlip < swing(m, { bus: 0, tclear: 0.25, tmax: 4 }).maxSlip);
 });
 
 test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {
