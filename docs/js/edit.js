@@ -24,7 +24,7 @@ const nextBusId = m => Math.max(0, ...m.buses.map(b => +b.id || 0)) + 1;
 
 export function addBus(m, x, y) {
   const id = nextBusId(m);
-  m.buses.push({ id, name: String(id), type: 'pq', vm: 1, va: 0, pd: 0, qd: 0, gs: 0, bs: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: Math.round(x), y: Math.round(y) });
+  m.buses.push({ id, name: String(id), type: 'pq', vm: 1, va: 0, pd: 0, qd: 0, gs: 0, bs: 0, pg: 0, qg: 0, qmin: null, qmax: null, genOn: true, x: Math.round(x), y: Math.round(y), kv: m.baseKV });
   return { type: 'bus', i: m.buses.length - 1 };
 }
 export function addGen(m, bus) {

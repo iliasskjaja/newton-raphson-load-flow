@@ -11,7 +11,7 @@ import { busPF, sizeCapacitor, regulateTap, genLimitChecks } from './compensatio
 defaults.flat = true; // the app starts every solve from a flat start so the iterations are worth watching
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CASES = [['three_bus', '3-bus 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 buses, fault at JB4'], ['ieee14', 'IEEE 14-bus'], ['ieee30', 'IEEE 30-bus'], ['opf5', '5-bus dispatch example']];
+const CASES = [['empty', 'Nouveau réseau vide'], ['three_bus', '3-bus 20 kV (TP)'], ['tp2_sc', 'TP2 - 4 buses, fault at JB4'], ['ieee14', 'IEEE 14-bus'], ['ieee30', 'IEEE 30-bus'], ['opf5', '5-bus dispatch example']];
 
 const S = {
   lang: (localStorage.getItem('nr-lang') || (navigator.language || 'en').slice(0, 2)) === 'fr' ? 'fr' : 'en',
@@ -355,7 +355,7 @@ function renderInspector() {
     h += `<h2>${t('multi_sel', { n: S.sel.length })}</h2><p class="note">${['bus', 'gen', 'load', 'sh', 'br'].filter(k => c[k]).map(k => `${c[k]} ${t('n_' + k)}`).join(', ')}</p><p class="note">${t('multi_hint')}</p>` + actions();
   } else if (it && it.type === 'bus') {
     const i = it.i, b = m.buses[i];
-    h += `<h2>${t('selected_bus', { n: esc(b.name) })}</h2>` + fld(t('name'), 'name', b.name, 'text');
+    h += `<h2>${t('selected_bus', { n: esc(b.name) })}</h2>` + fld(t('name'), 'name', b.name, 'text') + fld(t('bus_kv'), 'kv', b.kv || m.baseKV) + `<p class="note">${t('bus_kv_note')}</p>`;
     const here = (list, type, label) => m[list].map((e, k) => e.bus === i ? `<button class="chip-btn ${e.on ? '' : 'off'}" data-pick="${type}:${k}">${label} ${esc(e.name)}</button>` : '').join('');
     h += `<h3>${t('elements')}</h3><div class="chips">${here('gens', 'gen', 'G')}${here('loads', 'load', 'L')}${here('shunts', 'sh', 'Sh')}</div>`;
     h += `<p class="acts"><button data-add="gen">+ ${t('pal_gen')}</button><button data-add="load">+ ${t('pal_load')}</button><button data-add="sh">+ ${t('pal_shunt')}</button></p>`;
@@ -410,7 +410,7 @@ function renderInspector() {
     h += `<h2>${t(trafo ? 'selected_trafo' : 'selected_line', { n: esc(bname(m, br.from)) + ' – ' + esc(bname(m, br.to)) })}</h2>`;
     h += selectFld(t('kind'), 'kind', [['line', t('pal_line')], ['trafo', t('pal_trafo')]], trafo ? 'trafo' : 'line') + chk(t('status'), 'on', br.on);
     h += selectFld(t('from'), 'from', busOpts, br.from) + selectFld(t('to'), 'to', busOpts, br.to);
-    const zb = (m.baseKV || 1) ** 2 / m.baseMVA, len = br.len > 0 ? br.len : 1, Ro = br.r * zb, Xo = br.x * zb, Zm = Math.hypot(Ro, Xo), Za = Math.atan2(Xo, Ro) * 180 / Math.PI;
+    const kvb = m.buses[br.from].kv || m.baseKV || 1, zb = kvb * kvb / m.baseMVA, len = br.len > 0 ? br.len : 1, Ro = br.r * zb, Xo = br.x * zb, Zm = Math.hypot(Ro, Xo), Za = Math.atan2(Xo, Ro) * 180 / Math.PI;
     const r0 = br.r0 !== undefined ? br.r0 : 3 * br.r, x0 = br.x0 !== undefined ? br.x0 : 3 * br.x;
     const g4 = x => +Number(x).toPrecision(5);
     h += `<h3>${t('imp_title')}</h3>` + fld(t('len_km'), 'len', len) +
@@ -487,6 +487,15 @@ function applyField(inp, doCommit) {
     if (it.type === 'br') { const other = key === 'from' ? tgt.to : tgt.from; if (val === other) return; }
     tgt[key] = val; doCommit = true;
   } else if (key.startsWith('cost_')) { tgt.cost = Object.assign({}, tgt.cost); tgt.cost[key.slice(5)] = val;
+  } else if (it.type === 'bus' && key === 'kv') {
+    if (!(val > 0)) return;
+    const old = tgt.kv || m.baseKV, k = (old / val) ** 2;
+    m.branches.forEach(br => {
+      if (br.kind === 'trafo' || (br.from !== it.i && br.to !== it.i)) return;
+      br.r *= k; br.x *= k; br.b /= k;
+      if (br.r0 !== undefined) { br.r0 *= k; br.x0 *= k; }
+    });
+    tgt.kv = val; doCommit = true;
   } else if (key === 'v_pct') { if (val <= 0) return; tgt.v = val / 100;
   } else if (it.type === 'gen' && (key === 'g_s' || key === 'g_pf')) {
     let Sg = Math.hypot(tgt.p, tgt.q), pf = Sg > 0 ? tgt.p / Sg : 1; const neg = tgt.q < 0;

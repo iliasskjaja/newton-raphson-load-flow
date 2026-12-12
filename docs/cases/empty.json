@@ -1,0 +1,14 @@
+{
+ "name": "Nouveau réseau vide",
+ "source": "réseau vide : ajoutez les jeux de barres et les éléments",
+ "base_mva": 100,
+ "base_kv": 20,
+ "unit": "pu",
+ "vmin": 0.95,
+ "vmax": 1.05,
+ "buses": [
+  { "id": "JB1", "name": "JB1", "type": "pq", "kv": 20, "vm": 1.0, "x": 380, "y": 300 }
+ ],
+ "gens": [],
+ "branches": []
+}

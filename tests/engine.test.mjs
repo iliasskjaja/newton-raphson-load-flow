@@ -245,6 +245,25 @@ test('TP2 case: the motor neutral decides the ground-fault current, as in the ET
   assert.ok(faultAt(m, { c: 1.1, bus: 1, type: '3ph' }).ik < 1.5);
 });
 
+test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {
+  const m = modelFromCase({ name: 'built', base_mva: 100, base_kv: 20, unit: 'pu', vmin: 0.95, vmax: 1.05,
+    buses: [{ id: 'A', name: 'A', type: 'swing', kv: 20, vm: 1 }, { id: 'B', name: 'B', type: 'pq', kv: 400, vm: 1 }],
+    gens: [{ bus: 'A', mode: 'slack', mva: 100, xdpp: 0.12, x0x: 0.4167, xn: 0.16, cosphi: 0.9, grounded: true, rx: 0.05 }],
+    branches: [{ from: 'A', to: 'B', kind: 'trafo', r: 0, x: 0.07, r0: 0, x0: 0.07, group: 'YNd', mva: 100, tap: 1 }] });
+  const f1 = faultAt(m, { c: 1.1, bus: 1, type: '3ph' });
+  assert.ok(f1.kv === 400 && Math.abs(f1.ik - 0.8116) < 5e-3, 'fault at the 400 kV bus: ' + f1.ik);
+  const back = modelFromCase(JSON.parse(JSON.stringify(modelToCase(m))));
+  assert.equal(back.buses[1].kv, 400);
+  assert.equal(back.gens[0].xn, 0.16); assert.equal(back.gens[0].cosphi, 0.9); assert.equal(back.gens[0].x0x, 0.4167);
+  assert.equal(back.branches[0].group, 'YNd'); assert.equal(back.branches[0].x0, 0.07); assert.equal(back.branches[0].mva, 100);
+  const f2 = faultAt(back, { c: 1.1, bus: 1, type: '3ph' });
+  assert.ok(Math.abs(f2.ik - f1.ik) < 1e-12, 'same fault current after a round trip');
+  const f3 = faultAt(back, { c: 1.1, bus: 0, type: '1ph' });
+  const z0gen = 0.12 * 1.1 / (1 + 0.12 * Math.sqrt(1 - 0.81)) * 0.4167 + 3 * 0.16 / 4; // X0 + 3 Xn of the machine
+  const zT = 0.07 * 0.95 * 1.1 / (1 + 0.6 * 0.07); // transformer with the K_T correction
+  assert.ok(Math.abs(f3.z0[1] - zT * z0gen / (zT + z0gen)) < 2e-4, 'zero sequence: transformer YNd in parallel with the machine');
+});
+
 test('layout details survive export and import: component offsets, label offsets, line waypoints', () => {
   const m = load('three_bus');
   m.gens[0].off = [10, -5]; m.loads[0].off = [40, 20]; m.buses[2].lab = [12, -8]; m.branches[2].via = [[250, 240]]; m.branches[0].lab = [0, -30]; m.branches[1].len = 12;
