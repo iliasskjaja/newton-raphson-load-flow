@@ -39,6 +39,8 @@ const t = (k, a) => {
   return s;
 };
 const f = (x, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : '-');
+// below 0.1 MW a decimal of MW says nothing: show kW instead (a 400 V feeder carries a few tens of kW)
+const mw = (x, d = 1) => (Number.isFinite(x) ? (x !== 0 && Math.abs(x) < 0.1 ? `${f(x * 1000, 0)} kW` : `${f(x, d)} MW`) : '-');
 const VLIM = () => [S.n1.vmin, S.n1.vmax];
 
 // ---------- model helpers ----------
@@ -187,7 +189,7 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     const sel = isSel('br', k);
     const pts = [[a.x, a.y]].concat((br.via || []).map(v => [v[0], v[1]]), [[b.x, b.y]]), P = pts.map(q => q.join(',')).join(' ');
     const mid = polyMid(pts);
-    const tip = `${esc(a.name)}-${esc(b.name)}` + (fl && br.on ? `  P ${f(fl.pf, 2)} MW  Q ${f(fl.qf, 2)} Mvar  S ${f(fl.s, 1)} MVA  loss ${f(fl.loss, 3)} MW` : '  (out of service)');
+    const tip = `${esc(a.name)}-${esc(b.name)}` + (fl && br.on ? `  P ${mw(fl.pf, 2)}  Q ${f(fl.qf, 2)} Mvar  S ${f(fl.s, 1)} MVA  loss ${mw(fl.loss, 3)}` : '  (out of service)');
     if (sel) out += `<polyline points="${P}" fill="none" stroke="#38bdf8" stroke-width="${w + 8}" stroke-opacity=".28" stroke-linecap="round" stroke-linejoin="round"/>`;
     out += `<g data-br="${k}" style="cursor:pointer"><title>${tip}</title>` +
       `<polyline points="${P}" fill="none" stroke="transparent" stroke-width="16"/>` +
@@ -203,7 +205,7 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
     }
     if (S.flows && fl && br.on) {
       const px = mx + (br.lab ? br.lab[0] : 0), py = my + (br.lab ? br.lab[1] : 0);
-      out += `<g data-flab="${k}" style="cursor:move"><rect x="${px - 28}" y="${py - 20}" width="56" height="14" rx="4" fill="${light ? '#fff' : '#0b1220'}" fill-opacity=".85"/><text x="${px}" y="${py - 9.5}" text-anchor="middle" font-size="10.5" fill="${ink}" font-family="ui-monospace,monospace">${fl.pf >= 0 ? '→' : '←'} ${f(Math.abs(fl.pf), 1)}</text></g>`;
+      out += `<g data-flab="${k}" style="cursor:move"><rect x="${px - 28}" y="${py - 20}" width="56" height="14" rx="4" fill="${light ? '#fff' : '#0b1220'}" fill-opacity=".85"/><text x="${px}" y="${py - 9.5}" text-anchor="middle" font-size="10.5" fill="${ink}" font-family="ui-monospace,monospace">${fl.pf >= 0 ? '→' : '←'} ${Math.abs(fl.pf) < 0.1 ? f(Math.abs(fl.pf) * 1000, 0) + ' kW' : f(Math.abs(fl.pf), 1)}</text></g>`;
     }
     out += '</g>';
     if (interactive && sel && S.sel.length === 1) (br.via || []).forEach((v, j) => { out += `<rect data-via="${k}:${j}" x="${v[0] - 5}" y="${v[1] - 5}" width="10" height="10" rx="2" fill="#38bdf8" stroke="#06101f" style="cursor:move"/>`; });
@@ -244,7 +246,7 @@ function renderDiagram(svgEl, theme = 'dark', interactive = true) {
         (isSel('load', k) ? `<circle cx="${cx + ux * 6}" cy="${cy + uy * 6}" r="19" fill="#38bdf8" fill-opacity=".25" stroke="#38bdf8" stroke-width="1.5"/>` : '') +
         `<line x1="${sx}" y1="${sy}" x2="${ex + ox}" y2="${ey + oy}" stroke="${col}" stroke-width="1.6" ${on ? '' : 'stroke-dasharray="3 3"'}/><g transform="translate(${ox} ${oy})"><circle cx="${cx + ux * 6}" cy="${cy + uy * 6}" r="15" fill="transparent"/>` +
         `<path d="M${ex - uy * 6} ${ey + ux * 6}L${ex + uy * 6} ${ey - ux * 6}L${tx} ${ty}Z" fill="${on ? ink : 'none'}" stroke="${col}" stroke-width="1.4"/>` +
-        (on ? `<text x="${lx + ux * 6}" y="${ly + uy * 6 + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${f(l.p, l.p < 10 ? 1 : 0)}</text>` : '') + '</g></g>';
+        (on ? `<text x="${lx + ux * 6}" y="${ly + uy * 6 + 3}" text-anchor="middle" font-size="10" fill="${muted}" font-family="ui-monospace,monospace" pointer-events="none">${l.p && Math.abs(l.p) < 0.1 ? f(l.p * 1000, 0) + ' kW' : f(l.p, l.p < 10 ? 1 : 0)}</text>` : '') + '</g></g>';
     });
     fan(here(m.shunts), 150, 34).forEach(([k, ang]) => {
       const h = m.shunts[k], on = h.on, [sx, sy] = pos(ang, R0), [ex0, ey0] = pos(ang, 24), [lx, ly] = pos(ang, 46), [ox, oy] = h.off || [0, 0], ex = ex0, ey = ey0, ux = Math.cos(ang * Math.PI / 180), uy = Math.sin(ang * Math.PI / 180);
@@ -303,7 +305,7 @@ function renderBanner() {
     h = `<div>${t('fail', { why: esc(whyText(S.err)) })}</div>`;
   } else {
     const R = S.res, m = S.scn, [lo, hi] = VLIM();
-    h = `<div>${t('conv', { n: R.iterations, m: t(S.method), e: R.history[R.history.length - 1].toExponential(1) })} · ${t('generation')} ${f(R.pGen.reduce((a, b) => a + b, 0), 1)} MW · ${t('load')} ${f(R.totalLoad, 1)} MW · ${t('losses')} ${f(R.totalLoss, 3)} MW</div>`;
+    h = `<div>${t('conv', { n: R.iterations, m: t(S.method), e: R.history[R.history.length - 1].toExponential(1) })} · ${t('generation')} ${mw(R.pGen.reduce((a, b) => a + b, 0))} · ${t('load')} ${mw(R.totalLoad)} · ${t('losses')} ${mw(R.totalLoss, 3)}</div>`;
     const viol = [];
     m.buses.forEach((b, i) => {
       const regulated = b.type === 'swing' || (b.type === 'pv' && b.genOn && !(i in R.qLimited));
