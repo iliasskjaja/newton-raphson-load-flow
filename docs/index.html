@@ -34,7 +34,7 @@
   <section class="stage">
     <div class="toolbar" id="toolbar">
       <div class="seg" id="tools">
-        <button data-tool="select" class="on"></button><button data-tool="bus"></button><button data-tool="line"></button><button data-tool="trafo"></button><button data-tool="gen"></button><button data-tool="load"></button><button data-tool="shunt"></button><button data-tool="del"></button>
+        <button data-tool="select" class="on"></button><button data-tool="bus"></button><button data-tool="line"></button><button data-tool="trafo"></button><button data-tool="gen"></button><button data-tool="load"></button><button data-tool="shunt"></button><button data-tool="del"></button><button data-tool="pan" title="Déplacer">✋</button>
       </div>
       <div class="seg">
         <button id="btn-undo"></button><button id="btn-redo"></button><button id="btn-layout"></button>
@@ -45,6 +45,7 @@
         <label class="chk"><input type="checkbox" id="o-flows"><span id="lo-flows"></span></label>
         <label class="chk"><input type="checkbox" id="o-angles"><span id="lo-angles"></span></label>
         <label class="chk"><input type="checkbox" id="o-names" checked><span id="lo-names"></span></label>
+        <div class="seg" id="zoomseg"><button id="zoom-out" type="button" title="Zoom −">−</button><button id="zoom-fit" type="button" title="Vue entière">⤢</button><button id="zoom-in" type="button" title="Zoom +">+</button></div>
       </div>
     </div>
     <div class="banner" id="banner"></div>

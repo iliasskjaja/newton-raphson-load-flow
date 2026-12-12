@@ -37,8 +37,22 @@ export const kgFactor = g => CMAX / (1 + (g.xdpp || 0) * Math.sqrt(Math.max(0, 1
 // K_T = 0.95 cmax / (1 + 0.6 x_T): two-winding transformer correction, x_T on the transformer rating (IEC 60909 6.3.3)
 export function ktFactor(br, baseMVA) { const xT = Math.abs(br.x) * (br.mva || 0) / baseMVA; return br.kind === 'trafo' && br.mva ? 0.95 * CMAX / (1 + 0.6 * xT) : 1; }
 
-// source impedance in pu of a generator / grid feeder; null when it has no short-circuit data
+// rated apparent power (MVA) and rated current (kA) of an induction motor given by its nameplate
+export function motorRating(g, kv) {
+  const eff = g.eff === undefined ? 0.95 : g.eff, cos = g.cosphi === undefined ? 0.9 : g.cosphi;
+  const S = g.kw > 0 ? g.kw / (1000 * eff * cos) : (g.mva || 0);
+  return { S, irated: S / (Math.sqrt(3) * kv) };
+}
+
+// source impedance in pu of a generator / grid feeder / induction motor; null when it has no short-circuit data
 export function sourceZ(g, baseMVA, c = 1, std = 'iec') {
+  if (g.im) { // induction motor: Z_M = (1 / I_LR/I_r) Un^2 / S_r, IEC 60909 6.8
+    const { S } = motorRating(g, 1);
+    if (!(S > 0) || !(g.lrc > 0)) return null;
+    const zm = baseMVA / (g.lrc * S), xr = g.xr === undefined ? 10 : g.xr;
+    const x = zm / Math.sqrt(1 + 1 / (xr * xr));
+    return [x / xr, x];
+  }
   let z = null, rx = g.rx === undefined ? 0.1 : g.rx;
   if (g.sk > 0) z = c * baseMVA / g.sk; // feeder given by its short-circuit power: Z = c Un^2 / Sk''
   else if (g.mva > 0 && g.xdpp > 0) { z = g.xdpp * baseMVA / g.mva; rx = g.rx === undefined ? 0.05 : g.rx; }
@@ -72,7 +86,7 @@ function build(m, seq, c, std = 'iec') {
     if (!g.on) return;
     const z = sourceZ(g, m.baseMVA, c, std); if (!z) return;
     if (seq === 0) {
-      if (g.grounded === false) return;
+      if (g.grounded === false || g.im) return;
       const z0 = sourceZ0(g, z, m);
       add(g.bus, null, cinv(z0));
       sources.push({ index: k, bus: g.bus, z1: z, z0, name: g.name || ('G' + (k + 1)), motor: g.motor === true });
@@ -112,10 +126,10 @@ export function shortCircuit(m0, { c = 1.1, std = 'iec' } = {}) {
   });
 }
 
-export const FAULT_TYPES = ['3ph', '2ph', '2phg', '1ph'];
+export const FAULT_TYPES = ['3ph', '3phg', '2ph', '2phg', '1ph'];
 
 // One fault at one bus: sequence impedances seen from the bus, phase currents and the contribution of every source.
-export function faultAt(m0, { c = 1.1, bus = 0, type = '3ph', std = 'iec' } = {}) {
+export function faultAt(m0, { c = 1.1, bus = 0, type = '3ph', std = 'iec', rf = 0, xf = 0 } = {}) {
   const m = flatten(m0), n = m.buses.length, k = Math.max(0, Math.min(n - 1, bus));
   const cv = std === 'ansi' ? 1 : c;
   const p = build(m, 1, cv, std); if (!p.sources.length) throw new Error('no_sc_source');
@@ -124,12 +138,15 @@ export function faultAt(m0, { c = 1.1, bus = 0, type = '3ph', std = 'iec' } = {}
   const Z0 = cInverse(seq0(m, cv, std));
   const z1 = Z1[k][k], z2 = z1, z0 = Z0[k][k], V = [cv, 0];
   const a = [-0.5, Math.sqrt(3) / 2], a2 = [-0.5, -Math.sqrt(3) / 2];
+  // fault impedance in pu at the faulted bus (ohm given by the user)
+  const zb = (kvOf(m, k) ** 2) / m.baseMVA, zf = [(rf || 0) / zb, (xf || 0) / zb];
+  const z3f = [3 * zf[0], 3 * zf[1]];
   const par = cdiv(cmul(z2, z0), cadd(z2, z0));
   let I0 = [0, 0], I1 = [0, 0], I2 = [0, 0];
-  if (type === '3ph') I1 = cdiv(V, z1);
-  else if (type === '2ph') { I1 = cdiv(V, cadd(z1, z2)); I2 = cmul([-1, 0], I1); }
-  else if (type === '2phg') { I1 = cdiv(V, cadd(z1, par)); I2 = cmul([-1, 0], cmul(I1, cdiv(z0, cadd(z2, z0)))); I0 = cmul([-1, 0], cmul(I1, cdiv(z2, cadd(z2, z0)))); }
-  else { I1 = cdiv(V, cadd(cadd(z1, z2), z0)); I2 = I1; I0 = I1; }
+  if (type === '3ph' || type === '3phg') I1 = cdiv(V, cadd(z1, zf)); // balanced: no current in the ground path
+  else if (type === '2ph') { I1 = cdiv(V, cadd(cadd(z1, z2), zf)); I2 = cmul([-1, 0], I1); }
+  else if (type === '2phg') { const z0f = cadd(z0, z3f), pp = cdiv(cmul(z2, z0f), cadd(z2, z0f)); I1 = cdiv(V, cadd(z1, pp)); I2 = cmul([-1, 0], cmul(I1, cdiv(z0f, cadd(z2, z0f)))); I0 = cmul([-1, 0], cmul(I1, cdiv(z2, cadd(z2, z0f)))); }
+  else { I1 = cdiv(V, cadd(cadd(cadd(z1, z2), z0), z3f)); I2 = I1; I0 = I1; }
   const ph = (s0, s1, s2) => [cadd(cadd(s0, s1), s2), cadd(cadd(s0, cmul(a2, s1)), cmul(a, s2)), cadd(cadd(s0, cmul(a, s1)), cmul(a2, s2))];
   const pu = ph(I0, I1, I2), ib = baseCurrent(m, k), kv = kvOf(m, k);
   const kA = pu.map(x => cabs(x) * ib);
@@ -146,7 +163,7 @@ export function faultAt(m0, { c = 1.1, bus = 0, type = '3ph', std = 'iec' } = {}
     return { name: s.name, bus: m.buses[j].name, kv: kvOf(m, j), motor: s.motor, phase: mag, max: Math.max(...mag), kac: cph.map(x => [x[0] * cib, x[1] * cib]), seq: [cabs(S0) * cib, cabs(S1) * cib, cabs(S2) * cib] };
   }).sort((x, y) => y.max - x.max);
   return {
-    bus: m.buses[k].name, busIndex: k, kv, type, c: cv, std, ib,
+    bus: m.buses[k].name, busIndex: k, kv, type, c: cv, std, ib, rf: rf || 0, xf: xf || 0,
     z1, z2, z0, rx, kappa,
     seq: { i0: cabs(I0) * ib, i1: cabs(I1) * ib, i2: cabs(I2) * ib },
     phase: kA, pu,

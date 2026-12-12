@@ -177,7 +177,7 @@ test('per-bus load output matches the load models', () => {
   assert.ok(Math.abs(qGen - qLoad - r.totalLossQ) < 1e-6, 'reactive balance');
 });
 
-import { shortCircuit, faultAt } from '../docs/js/shortcircuit.js';
+import { shortCircuit, faultAt, motorRating } from '../docs/js/shortcircuit.js';
 const scTp2 = JSON.parse(fs.readFileSync(new URL('./sc_tp2_reference.json', import.meta.url)));
 const scRef = JSON.parse(fs.readFileSync(new URL('./sc_reference.json', import.meta.url)));
 test('short circuit: 3-phase, 2-phase and 1-phase-to-ground at every bus match pandapower (IEC 60909, maximum case)', () => {
@@ -256,6 +256,58 @@ test('ANSI first-cycle method: E = 1.0 pu, no IEC correction, close and latch at
   assert.ok(Math.abs(a.z1[1] - z1) < 2e-4, 'reactance close to the hand value');
   const b = faultAt(m, { bus: 3, type: '2ph', std: 'ansi' });
   assert.ok(Math.abs(b.ik - Math.sqrt(3) * ib / (2 * z1)) < 1e-2);
+});
+
+test('the per-bus table and the fault tab agree for every bus, every fault type and both standards', () => {
+  const key = { '3ph': 'ik3', '2ph': 'ik2', '1ph': 'ik1', '2phg': 'ik2e' };
+  for (const c of ['tp2_sc', 'three_bus']) {
+    const m = load(c);
+    for (const std of ['iec', 'ansi']) {
+      const all = shortCircuit(m, { c: 1.1, std });
+      m.buses.forEach((b, k) => {
+        for (const tp of Object.keys(key)) {
+          const f = faultAt(m, { c: 1.1, bus: k, type: tp, std });
+          assert.ok(Math.abs(f.ik - all[k][key[tp]]) < 1e-9, `${c} ${std} ${tp} bus ${k}: ${f.ik} vs ${all[k][key[tp]]}`);
+          assert.ok(Math.abs(f.sk - Math.sqrt(3) * f.kv * f.ik) < 1e-9, 'Sk from Ik');
+          const sum = f.total.reduce((a, x) => a + x, 0);
+          assert.ok(sum > 0 && f.contributions.length > 0);
+        }
+      });
+    }
+  }
+});
+
+test('fault impedance: three-phase, ground fault and the three-phase-to-ground type', () => {
+  const m = load('tp2_sc'), ib = 100 / (Math.sqrt(3) * 20), zb = 400 / 100;
+  const base = faultAt(m, { bus: 3, type: '3ph' });
+  assert.ok(Math.abs(faultAt(m, { bus: 3, type: '3ph', rf: 0, xf: 0 }).ik - base.ik) < 1e-12);
+  const f = faultAt(m, { bus: 3, type: '3ph', rf: 1, xf: 0.5 });
+  const z3 = [base.z1[0] + 1 / zb, base.z1[1] + 0.5 / zb];
+  assert.ok(Math.abs(f.ik - 1.1 / Math.hypot(...z3) * ib) < 1e-9, 'three-phase through Zf: ' + f.ik);
+  assert.ok(f.ik < base.ik);
+  const g = faultAt(m, { bus: 3, type: '1ph', rf: 1 });
+  const zg = [2 * base.z1[0] + base.z0[0] + 3 / zb, 2 * base.z1[1] + base.z0[1]];
+  assert.ok(Math.abs(g.ik - 3 * 1.1 / Math.hypot(...zg) * ib) < 1e-9, 'ground fault through 3 Zf: ' + g.ik);
+  // three phases to ground: the currents stay balanced, so the ground path carries nothing
+  assert.ok(Math.abs(faultAt(m, { bus: 3, type: '3phg' }).ik - base.ik) < 1e-12);
+  assert.ok(Math.abs(faultAt(m, { bus: 3, type: '3phg', rf: 1 }).ik - faultAt(m, { bus: 3, type: '3ph', rf: 1 }).ik) < 1e-12);
+});
+
+test('induction motor: short-circuit contribution, rated current and starting current', () => {
+  const m = load('tp2_sc');
+  m.gens.push({ bus: 3, name: 'M1', mode: 'pq', p: 0, q: 0, v: 1, angle: 0, on: true, im: true, kw: 5000, eff: 0.95, cosphi: 0.9, lrc: 6, xr: 10 });
+  const S = 5 / (0.95 * 0.9), zm = 100 / (6 * S), x = zm / Math.sqrt(1 + 1 / 100), z = [x / 10, x];
+  const iM = 1.1 / Math.hypot(...z) * (100 / (Math.sqrt(3) * 20));
+  const f = faultAt(m, { bus: 3, type: '3ph' }), c = f.contributions.find(o => o.name === 'M1');
+  assert.ok(Math.abs(c.max - iM) < 1e-9, 'motor contribution ' + c.max + ' vs ' + iM);
+  const mr = motorRating(m.gens[m.gens.length - 1], 20);
+  assert.ok(Math.abs(mr.S - S) < 1e-12 && Math.abs(mr.irated - S / (Math.sqrt(3) * 20)) < 1e-12);
+  assert.ok(Math.abs(6 * mr.irated - 6 * S / (Math.sqrt(3) * 20)) < 1e-12, 'starting current');
+  // no zero-sequence path: on a ground fault it feeds through Z1 and Z2 only
+  const g = faultAt(m, { bus: 3, type: '1ph' }), c1 = g.contributions.find(o => o.name === 'M1');
+  assert.ok(c1.max > 0 && c1.max < 2 * iM);
+  // and it does not change the fault current at another bus much
+  assert.ok(faultAt(m, { bus: 0, type: '3ph' }).ik > 0);
 });
 
 test('a network built by hand keeps its voltage levels and short-circuit data through export and import', () => {

@@ -1,0 +1,21 @@
+{
+ "name": "Départ moteur 5 MW",
+ "source": "réseau amont 500 MVA, départ moteur asynchrone 5 MW",
+ "base_mva": 100,
+ "base_kv": 20,
+ "unit": "pu",
+ "vmin": 0.9,
+ "vmax": 1.05,
+ "buses": [
+  { "id": "JB1", "name": "JB1 20 kV", "type": "swing", "kv": 20, "vm": 1.0, "x": 300, "y": 300 },
+  { "id": "JB2", "name": "JB2 moteur", "type": "pq", "kv": 20, "vm": 1.0, "x": 700, "y": 300 }
+ ],
+ "gens": [
+  { "bus": "JB1", "name": "Réseau amont", "mode": "slack", "pg": 0, "vg": 1.0, "sk": 500, "rx": 0.1 },
+  { "bus": "JB2", "name": "M1 5 MW", "mode": "pq", "pg": 0, "qg": 0, "vg": 1.0, "im": true, "kw": 5000, "eff": 0.95, "cosphi": 0.9, "lrc": 6, "xr": 10 }
+ ],
+ "branches": [
+  { "from": "JB1", "to": "JB2", "r": 0.05, "x": 0.15, "r0": 0.15, "x0": 0.45, "len": 1 }
+ ],
+ "sc": { "bus": "JB2", "type": "3ph", "c": 1.1, "rf": 0 }
+}
